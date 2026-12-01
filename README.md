@@ -19,7 +19,9 @@ Put the Cat ROM files in the `roms/` folder (this repo already has the
 three MAME sets there). Either:
 
 - unzip MAME's `cat.zip` there. Any of the three firmware sets is detected
-  (v2.40, v2.40 recompiled, v1.74). The spelling ROM is optional.
+  (v2.40, v2.40 recompiled, v1.74); v2.40 is used if present. Choose one
+  with `--romset 240`, `--romset 240r` or `--romset 174`. The spelling ROM
+  is optional.
 - or provide one pre-interleaved 256 KB image named `cat.bin`.
 
 ```sh
@@ -35,9 +37,25 @@ three MAME sets there). Either:
 ./catemu -d mydisk.edsk          # insert an existing Cat disk image
 ./catemu --new-disk work.edsk    # create a blank, unformatted disk (format it on the Cat)
 ./catemu -d mydisk.edsk --wp     # write-protected
+./catemu -d disk1.edsk -d disk2.edsk  # multi-disk set: F9 ejects, F9 again inserts the next
 ./catemu -d mydisk.edsk --log-fdc  # trace what the firmware does to the drive
 ./catemu -d mydisk.edsk --fdc-settle  # noise for 21 ms after each head step, like the real drive
 ```
+
+### Bootable demo disks (catbox)
+
+The [catbox](https://github.com/classilla/catbox) example disks with a boot
+payload (the slideshow, and any disk made with `catcpic`) **only work with the
+v1.74 ROM**. On v2.40 the payload doesn't run and the Cat just shows the disk's
+document (for the slideshow, its Forth source). Use `--romset 174`:
+
+```sh
+./catemu --romset 174 --wp -d slideshow.edsk -d slideshow_2.edsk
+```
+
+When the Mac with the blinking question mark appears, press **F9** to eject
+the first disk, then **F9** again to insert the second. UNDO ends the slideshow.
+`--wp` keeps the downloaded images from being modified.
 
 Supported formats:
 
@@ -48,7 +66,8 @@ Supported formats:
 - **Raw `.img`** (409600 bytes = 80 tracks × 10 × 512): read and write.
 
 Changes are written back to the image when the Cat switches the drive
-motor off, on eject (**F9**, which also re-inserts) and on exit.
+motor off, on eject (**F9**; pressing it again inserts the next `-d` disk)
+and on exit.
 
 You can get real Cat disks from
 [catbox](https://github.com/classilla/catbox) (`examples/*/*.edsk`) or by
@@ -111,6 +130,7 @@ means the emulated timing is off. The ROM's diagnostics produce none.
 | DOCUMENT/PAGE | Page Up / Page Down |
 | SHIFT LOCK | Caps Lock |
 | international shift keys | F1 / F2 |
+| *emulator:* eject / insert next disk | F9 |
 | *emulator:* reset / screenshot | F11 / F12 |
 
 **Getting into Forth** (from the MAME notes):

@@ -34,17 +34,19 @@ cat_t cat;
 typedef struct {
     const char *name;
     const char *h0, *l0, *h1, *l1;  /* even/odd bytes of each 128 KB half */
+    const char *id;                 /* for --romset */
 } romset_t;
 
 /* File names as used by MAME's "cat" set (unzip cat.zip into one folder). */
 static const romset_t romsets[] = {
+    /* name, then the short id used by --romset */
     { "v2.40 (Boulton/Bumgarner dump)",
-      "boulth0.ic4", "boultl0.ic2", "boulth1.ic5", "boultl1.ic3" },
+      "boulth0.ic4", "boultl0.ic2", "boulth1.ic5", "boultl1.ic3", "240" },
     { "v2.40 (recompiled from recovered source)",
-      "r240h0.ic4", "r240l0.ic2", "r240h1.ic5", "r240l1.ic3" },
+      "r240h0.ic4", "r240l0.ic2", "r240h1.ic5", "r240l1.ic3", "240r" },
     { "v1.74",
       "r74__0h__75a6.yellow.ic4", "r74__0l__c18c.blue.ic2",
-      "r74__1h__3c37.white.ic5", "r74__1l__c8a3.green.ic3" },
+      "r74__1h__3c37.white.ic5", "r74__1l__c8a3.green.ic3", "174" },
 };
 
 static const char *SVROM_NAME = "uv1__nh7-0684__hn62301apc11__7h1.ic6";
@@ -69,6 +71,18 @@ static void interleave(uint8_t *dst, const uint8_t *src, long n, int odd)
     for (i = 0; i < n; i++) dst[i * 2 + odd] = src[i];
 }
 
+/* Which MAME set to use: NULL = the first one found. */
+static const char *want_set;
+
+int cat_select_romset(const char *id)
+{
+    size_t s;
+    for (s = 0; s < sizeof romsets / sizeof romsets[0]; s++)
+        if (!strcmp(id, romsets[s].id)) { want_set = romsets[s].id; return 0; }
+    fprintf(stderr, "ROM: unknown --romset '%s' (use 240, 240r or 174)\n", id);
+    return -1;
+}
+
 int cat_load_roms(const char *dir)
 {
     static uint8_t tmp[0x20000];
@@ -77,8 +91,8 @@ int cat_load_roms(const char *dir)
 
     memset(cat.rom, 0xff, sizeof cat.rom);
 
-    /* 1) a single pre-interleaved 256 KB image */
-    if (load_file(dir, "cat.bin", cat.rom, CAT_ROM_SIZE) == CAT_ROM_SIZE) {
+    /* 1) a single pre-interleaved 256 KB image (unless a set was asked for) */
+    if (!want_set && load_file(dir, "cat.bin", cat.rom, CAT_ROM_SIZE) == CAT_ROM_SIZE) {
         printf("ROM: loaded cat.bin\n");
         ok = 1;
     }
@@ -86,6 +100,7 @@ int cat_load_roms(const char *dir)
     /* 2) one of the MAME ROM sets (four 27C512s) */
     for (s = 0; !ok && s < sizeof romsets / sizeof romsets[0]; s++) {
         const romset_t *r = &romsets[s];
+        if (want_set && strcmp(want_set, r->id)) continue;
         if (load_file(dir, r->h0, tmp, 0x10000) != 0x10000) continue;
         interleave(cat.rom + 0x00000, tmp, 0x10000, 0);
         if (load_file(dir, r->l0, tmp, 0x10000) != 0x10000) continue;
@@ -98,7 +113,8 @@ int cat_load_roms(const char *dir)
         ok = 1;
     }
     if (!ok) {
-        fprintf(stderr, "ROM: no Canon Cat system ROMs found in '%s'\n", dir);
+        if (want_set) fprintf(stderr, "ROM: ROM set %s not found in '%s'\n", want_set, dir);
+        else fprintf(stderr, "ROM: no Canon Cat system ROMs found in '%s'\n", dir);
         return -1;
     }
 

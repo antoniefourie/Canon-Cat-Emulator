@@ -3,13 +3,19 @@
  *
  *   catemu [options]
  *     -r, --roms DIR        folder with the Cat ROMs (default: roms)
+ *         --romset ID       which MAME ROM set: 240 (default if present),
+ *                           240r (recompiled) or 174 (v1.74, needed by the
+ *                           catbox bootable demo disks)
  *     -n, --nvram FILE      battery-backed SVRAM file (default: cat.nv)
  *     -s, --scale N         window scale (default 2)
  *         --crt             stretch to a 4:3 picture like the Cat's CRT
  *         --diag            boot with the diagnostic-mode switch set
  *         --trace N         disassemble the first N instructions to stderr
  *         --log-io          log unhandled I/O accesses to stderr
- *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img)
+ *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img).
+ *                           Give -d up to 8 times for a multi-disk set: the
+ *                           first is inserted, F9 ejects, the next F9 inserts
+ *                           the following disk.
  *         --new-disk FILE   create a blank (unformatted) eDSK if missing, insert it
  *         --wp              write-protect the disk
  *         --log-fdc         log floppy controller activity and drive timing
@@ -25,7 +31,7 @@
  *          Ctrl or Cmd       = USE FRONT    Backspace = ERASE   \ = UNDO
  *          Page Up/Down      = DOCUMENT/PAGE  Caps Lock = SHIFT LOCK
  *          F1 / F2 = international left/right shift keys
- *          F9 = eject / re-insert disk   F11 = reset   F12 = screenshot (catemu.ppm)
+ *          F9 = eject / insert the next -d disk   F11 = reset   F12 = screenshot
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +107,8 @@ static void handle_key(SDL_Scancode sc, int down)
  *                                 LEAP-RIGHT, USE-FRONT, UNDO, ERASE, PAGE
  *   type TEXT                     tap each character of TEXT (rest of line)
  *   shot FILE                     write a PPM screenshot
- *   eject / insert                remove or re-insert the -d disk
+ *   eject                         remove the disk
+ *   insert [FILE]                 insert FILE (default: the next -d disk)
  *   quit                          stop (flushes the disk and SVRAM)
  * Lines starting with # are comments. Times are from power-on.
  */
@@ -200,7 +207,7 @@ static int load_script(const char *path)
             }
         } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
-        else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, NULL);
+        else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
         else {
             fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
@@ -223,7 +230,19 @@ static int load_script(const char *path)
 static int write_ppm(const char *path, const uint32_t *px);
 
 /* Run the script events due at this frame. Returns 1 on "quit". */
-static int script_step(long frame, const char *disk, int wp, uint32_t *pixels)
+/* -d disks: the first is inserted at power-on; F9/insert cycle through them */
+#define MAX_DISKS 8
+static const char *disks[MAX_DISKS];
+static int n_disks, cur_disk;
+
+static void insert_next_disk(int wp)
+{
+    if (!n_disks) return;
+    cur_disk = (cur_disk + 1) % n_disks;
+    floppy_insert(disks[cur_disk], wp);
+}
+
+static int script_step(long frame, int wp, uint32_t *pixels)
 {
     while (script_pos < script_n && script[script_pos].frame <= frame) {
         const script_ev_t *e = &script[script_pos++];
@@ -235,7 +254,12 @@ static int script_step(long frame, const char *disk, int wp, uint32_t *pixels)
             if (write_ppm(e->arg, pixels) == 0) printf("script: %6.2fs wrote %s\n", frame / (double)CAT_FPS, e->arg);
             break;
         case EV_EJECT:  if (fd.inserted) floppy_eject(); break;
-        case EV_INSERT: if (!fd.inserted && disk) floppy_insert(disk, wp); break;
+        case EV_INSERT: {
+            if (fd.inserted) floppy_eject();
+            if (e->arg[0]) floppy_insert(e->arg, wp);
+            else insert_next_disk(wp);
+            break;
+        }
         case EV_QUIT:   return 1;
         }
     }
@@ -282,7 +306,7 @@ static void run_frame(int16_t *audio)
 static void usage(void)
 {
     fprintf(stderr,
-        "usage: catemu [-r romdir] [-n nvram] [-s scale] [--crt] [--diag]\n"
+        "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
         "              [--fdc-settle] [--script file] [--trace N] [--log-io]\n"
         "              [--headless N] [--screenshot file.ppm]\n");
@@ -292,9 +316,9 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *disk = NULL, *scriptfile = NULL;
+    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *scriptfile = NULL;
     long frame = 0;
-    int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, newdisk = 0, i;
+    int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
     static int16_t audio[SAMPLES_PER_FRAME];
 
@@ -304,14 +328,22 @@ int main(int argc, char **argv)
         const char *a = argv[i];
         int more = i + 1 < argc;
         if ((!strcmp(a, "-r") || !strcmp(a, "--roms")) && more) romdir = argv[++i];
+        else if (!strcmp(a, "--romset") && more) { if (cat_select_romset(argv[++i])) return 1; }
         else if ((!strcmp(a, "-n") || !strcmp(a, "--nvram")) && more) nvram = argv[++i];
         else if ((!strcmp(a, "-s") || !strcmp(a, "--scale")) && more) scale = atoi(argv[++i]);
         else if (!strcmp(a, "--crt")) crt = 1;
         else if (!strcmp(a, "--diag")) diag = 1;
         else if (!strcmp(a, "--trace") && more) cat.trace = atoi(argv[++i]);
         else if (!strcmp(a, "--log-io")) cat.log_io = 1;
-        else if ((!strcmp(a, "-d") || !strcmp(a, "--disk")) && more) disk = argv[++i];
-        else if (!strcmp(a, "--new-disk") && more) { disk = argv[++i]; newdisk = 1; }
+        else if ((!strcmp(a, "-d") || !strcmp(a, "--disk") || !strcmp(a, "--new-disk")) && more) {
+            if (n_disks == MAX_DISKS) { fprintf(stderr, "at most %d disks\n", MAX_DISKS); return 1; }
+            disks[n_disks++] = argv[++i];
+            if (!strcmp(a, "--new-disk")) {             /* create it if it doesn't exist */
+                FILE *f = fopen(argv[i], "rb");
+                if (f) fclose(f);
+                else if (floppy_create_blank(argv[i]) != 0) return 1;
+            }
+        }
         else if (!strcmp(a, "--wp")) wp = 1;
         else if (!strcmp(a, "--log-fdc")) fd.log = 1;
         else if (!strcmp(a, "--fdc-settle")) fd.settle_noise = 1;
@@ -330,11 +362,8 @@ int main(int argc, char **argv)
     if (cat_load_svram(nvram) == 0) printf("SVRAM: restored from %s\n", nvram);
     if (diag) cat.dipsw &= 0x7fff;
     if (scriptfile && load_script(scriptfile) != 0) return 1;
-    if (disk) {
-        FILE *f = fopen(disk, "rb");
-        if (f) fclose(f);
-        else if (newdisk && floppy_create_blank(disk) != 0) return 1;
-        if (floppy_insert(disk, wp) != 0) return 1;
+    if (n_disks) {
+        if (floppy_insert(disks[0], wp) != 0) return 1;
     }
     cat_reset();
 
@@ -342,7 +371,7 @@ int main(int argc, char **argv)
     if (headless > 0) {
         int f;
         for (f = 0; f < headless; f++) {
-            if (script_step(frame, disk, wp, pixels)) break;
+            if (script_step(frame, wp, pixels)) break;
             run_frame(NULL);
             frame++;
         }
@@ -392,7 +421,7 @@ int main(int argc, char **argv)
                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F11) { cat_reset(); continue; }
                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F9) {
                         if (fd.inserted) floppy_eject();
-                        else if (disk) floppy_insert(disk, wp);
+                        else insert_next_disk(wp);
                         continue;
                     }
                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F12) {
@@ -404,7 +433,7 @@ int main(int argc, char **argv)
                 }
             }
 
-            if (script_step(frame, disk, wp, pixels)) running = 0;
+            if (script_step(frame, wp, pixels)) running = 0;
             run_frame(audio);
             frame++;
             if (dev && SDL_GetQueuedAudioSize(dev) < sizeof audio * 6)

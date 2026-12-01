@@ -54,6 +54,7 @@ typedef struct {
 
 extern cat_t cat;
 
+int  cat_select_romset(const char *id);   /* "240", "240r" or "174"; call before cat_load_roms */
 int  cat_load_roms(const char *dir);   /* returns 0 on success */
 void cat_init(void);
 void cat_reset(void);

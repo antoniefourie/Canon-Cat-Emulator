@@ -49,11 +49,16 @@ Build needs SDL2. `make test` also needs `binutils-m68k-linux-gnu` (as/ld/objcop
 
 ## CLI
 
-`-r romdir` (default `roms`), `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
+`-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
 `--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
 `--headless N`, `--screenshot f.ppm`.
 
-Hotkeys: F9 ejects or re-inserts the disk, F11 resets, F12 takes a screenshot.
+`-d` can be given up to 8 times (multi-disk sets). Hotkeys: F9 ejects, or inserts the next `-d`
+disk; F11 resets; F12 takes a screenshot.
+
+catbox bootable disks (`catcpic` payload, e.g. the slideshow) need `--romset 174`: the payload
+only runs on v1.74. On v2.40 the disk loads as a plain document (the Forth source). Verified:
+`--romset 174 -d slideshow.edsk -d slideshow_2.edsk` boots, prompts for disk 2, runs the slides.
 
 ROMs come from MAME's `cat.zip`, unzipped into one folder. All three sets are detected (v2.40,
 v2.40 recompiled, v1.74). A single 256 KB interleaved `cat.bin` also works. The spelling ROM is
