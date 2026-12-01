@@ -19,7 +19,8 @@
  * are cycle-counted to exactly 160 cycles per byte (ROM 0x6C4, 0x6F0). */
 #define FD_CYCLES_PER_BYTE 160
 #define FD_TRACK_LEN    6240        /* bytes per 200 ms revolution (998400 / 160) */
-#define FD_SPINUP_CYCLES 2496000    /* 500 ms, MOTOR ON -> READY [Workshop Manual 3-9] */
+#define FD_SPINUP_CYCLES 2496000    /* 500 ms, MOTOR ON -> READY from standstill [Workshop Manual 3-9] */
+#define FD_COAST_CYCLES  4992000    /* 1 s for the spindle to run down after MOTOR OFF [Model] */
 
 /* Drive timing limits from the Workshop Manual check waveforms (3-10 .. 3-13),
  * in CPU cycles at 4.992 MHz. Checked (and reported) only with --log-fdc. */
@@ -43,8 +44,12 @@ typedef struct {
 
     /* GA3 */
     uint8_t  ctrl;                  /* fd.cont */
-    uint64_t motor_on_at;           /* cycle the motor was switched on */
-    uint64_t inserted_at;           /* cycle the disk went in (restarts spin-up) */
+    /* spindle speed, in "spin-up cycles done" (0 = stopped, FD_SPINUP_CYCLES =
+     * full speed), as of cycle spin_t; it rises while the motor runs and
+     * falls (more slowly) while it coasts */
+    uint64_t spin_level;
+    uint64_t spin_t;
+    int      spin_up;
     uint64_t last_slot;             /* last byte slot handed to the CPU */
     uint8_t  held;                  /* data register value while frozen */
     int      sync_found;            /* status b6: sync mark seen since the search was armed */

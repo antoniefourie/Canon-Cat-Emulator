@@ -174,6 +174,16 @@ int main(int argc, char **argv)
     CHECK(floppy_status_read(now) & 0x04, "inserting a disk restarts spin-up");
     tick(FD_SPINUP_CYCLES + 10);
     CHECK(!(floppy_status_read(now) & 0x04), "READY 500 ms after insertion");
+    /* the catbox slideshow's swap loop: motor off, straight back on, check
+     * READY 180 ms later. The spindle is still at speed, so READY must hold. */
+    floppy_ctrl_write(0x80, now); tick(500);              /* motor off ~0.1 ms */
+    floppy_ctrl_write(0xc0, now); tick(898560);           /* on, 180 ms */
+    CHECK(!(floppy_status_read(now) & 0x04), "READY holds when the motor is switched off and straight back on");
+    floppy_ctrl_write(0x80, now); tick(2 * 4992000);      /* off for 2 s: stopped */
+    floppy_ctrl_write(0xc0, now); tick(898560);
+    CHECK(floppy_status_read(now) & 0x04, "not READY 180 ms after restarting a stopped spindle");
+    tick(FD_SPINUP_CYCLES);
+    CHECK(!(floppy_status_read(now) & 0x04), "READY again once back up to speed");
     CHECK(floppy_status_read(now) & 0x08, "disk writable");
     {
         int edges = 0, last = 1;

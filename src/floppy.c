@@ -104,6 +104,29 @@ static int pos_of(uint64_t slot) { return (int)(slot % FD_TRACK_LEN); }
 static double ms(uint64_t cycles) { return cycles / 4992.0; }
 
 static uint64_t (*clock_fn)(void);
+
+/* ---- spindle: READY needs the disk at full speed. A motor that is switched
+ * off and straight back on (the ROM and catbox's slideshow do this) keeps
+ * spinning, so READY stays; from standstill it takes 500 ms. */
+static uint64_t spin_level_at(uint64_t now)
+{
+    uint64_t dt = now > fd.spin_t ? now - fd.spin_t : 0;
+    if (fd.spin_up) {
+        uint64_t l = fd.spin_level + dt;
+        return l > FD_SPINUP_CYCLES ? FD_SPINUP_CYCLES : l;
+    } else {
+        uint64_t drop = dt * FD_SPINUP_CYCLES / FD_COAST_CYCLES;
+        return drop >= fd.spin_level ? 0 : fd.spin_level - drop;
+    }
+}
+
+/* Re-anchor the spindle at 'now' and set whether it is being driven. */
+static void spin_set(uint64_t now, int driven, int stopped)
+{
+    fd.spin_level = stopped ? 0 : spin_level_at(now);
+    fd.spin_t = now;
+    fd.spin_up = driven;
+}
 void floppy_set_clock(uint64_t (*now_fn)(void)) { clock_fn = now_fn; }
 
 /* Timing-limit warnings (only with --log-fdc). The first few of each kind are
@@ -368,7 +391,8 @@ int floppy_insert(const char *path, int write_protect)
 
     snprintf(fd.path, sizeof fd.path, "%s", path);
     fd.inserted = 1;
-    fd.inserted_at = clock_fn ? clock_fn() : 0;   /* spin-up restarts for a new disk */
+    /* a newly inserted disk starts from standstill */
+    spin_set(clock_fn ? clock_fn() : 0, (fd.ctrl & CTRL_MOTOR) != 0, 1);
     fd.dirty = 0;
     fd.write_protect = write_protect;
     {
@@ -595,7 +619,7 @@ void floppy_ctrl_write(uint8_t v, uint64_t now)
     if (fd.writing && ((fall & (CTRL_WG | CTRL_MOTOR | CTRL_DRIVE0)) || (rise & CTRL_STEP)))
         end_write(now);
 
-    if (rise & CTRL_MOTOR) fd.motor_on_at = now;
+    if ((rise | fall) & CTRL_MOTOR) spin_set(now, (v & CTRL_MOTOR) != 0, 0);
 
     /* --- timing checks against the drive's limits [WM 3-10 .. 3-12] --- */
     if ((v ^ old) & CTRL_DIRIN) fd.dir_at = now;
@@ -693,8 +717,7 @@ uint8_t floppy_status_read(uint64_t now)
         return 0x3c;
 
     if (spinning()) {
-        uint64_t from = fd.motor_on_at > fd.inserted_at ? fd.motor_on_at : fd.inserted_at;
-        ready = now >= from && now - from >= FD_SPINUP_CYCLES;
+        ready = spin_level_at(now) >= FD_SPINUP_CYCLES;
     }
     update_sync(now);
     if (!ready) st |= 0x04;                                                   /* /READY */

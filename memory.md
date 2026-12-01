@@ -163,7 +163,9 @@ optional.
   previous byte repeats if the CPU is late). Reading fd.drd while writing marks the byte.
 - **Control bit 0 = 1:** freezes the data register (MAME) and holds the sync search off.
 - **Control bit 2:** set at reset, never changes, meaning unknown; only logged.
-- **Spin-up:** 500 ms before READY, restarted when a disk is inserted. The index pulse lasts
+- **Spin-up:** spindle model: 500 ms from standstill to READY, ~1 s run-down after motor off
+  (so a quick off/on keeps READY; catbox's slideshow swap loop needs that). A new disk starts
+  from standstill. The index pulse lasts
   about 2 ms.
 - **Timing checks:** `--log-fdc` warns when the firmware breaks the drive limits above.
   `--fdc-settle` returns noise for 21 ms after a step.

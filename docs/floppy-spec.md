@@ -153,9 +153,15 @@ READY = selected (DS0) AND disk inserted AND motor on AND (now - motor_on_at >= 
 status b2 = NOT READY   (the line is active low)
 ```
 
-Ejecting the disk drops READY at once. Re-inserting a disk while the motor runs should restart the
-0.5 s count, because the drive has to see the disk up to speed. **[Model]**: the manual only shows
-power-on and motor-on cases.
+Ejecting the disk drops READY at once. Re-inserting a disk while the motor runs restarts the
+0.5 s count, because the drive has to see the disk up to speed.
+
+**Spindle model [Model]:** READY means the disk is at full speed, not "500 ms since MOTOR ON". The
+spindle speeds up over 0.5 s while the motor runs and runs down over about 1 s when it is switched
+off. So switching the motor off and straight back on keeps READY. catbox's slideshow relies on
+this: its disk-swap loop turns the motor off and on again every cycle and checks READY only 180 ms
+later. With a plain 500 ms timer it saw a false "disk removed" and read pictures from the boot
+disk. The manual only shows the from-standstill case; the 1 s run-down time is an estimate.
 
 ---
 
