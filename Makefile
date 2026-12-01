@@ -1,0 +1,72 @@
+# Canon Cat emulator
+#   make            build ./catemu (needs SDL2: apt install libsdl2-dev / brew install sdl2)
+#   make test       build and run the synthetic test ROM (needs m68k binutils)
+#   make clean
+
+CC      ?= cc
+CFLAGS  ?= -O2 -g
+SDL_CFLAGS := $(shell sdl2-config --cflags)
+SDL_LIBS   := $(shell sdl2-config --libs)
+
+MUSASHI = third_party/musashi
+CPPFLAGS += -Isrc -I$(MUSASHI) -DMUSASHI_CNF='"m68kconf_cat.h"'
+WARN = -Wall -Wextra
+
+SRC = src/main.c src/cat.c src/duart.c src/floppy.c
+MUSASHI_SRC = $(MUSASHI)/m68kcpu.c $(MUSASHI)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
+
+OBJ = $(SRC:.c=.o)
+MUSASHI_OBJ = $(MUSASHI_SRC:.c=.o)
+
+all: catemu
+
+catemu: $(OBJ) $(MUSASHI_OBJ)
+	$(CC) -o $@ $^ $(SDL_LIBS) -lm
+
+src/%.o: src/%.c src/cat.h src/duart.h src/floppy.h src/m68kconf_cat.h $(MUSASHI)/m68kops.h
+	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) $(SDL_CFLAGS) -c $< -o $@
+
+# Musashi: generate the opcode tables, then compile (quietly - it's third-party code)
+$(MUSASHI)/m68kmake: $(MUSASHI)/m68kmake.c
+	$(CC) -o $@ $<
+
+$(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h: $(MUSASHI)/m68kmake $(MUSASHI)/m68k_in.c
+	cd $(MUSASHI) && ./m68kmake
+
+$(MUSASHI)/%.o: $(MUSASHI)/%.c $(MUSASHI)/m68kops.h src/m68kconf_cat.h
+	$(CC) $(CFLAGS) -w $(CPPFLAGS) -c $< -o $@
+
+# ---- synthetic test ROM (not Canon firmware; just exercises the hardware model) ----
+M68K_AS ?= m68k-linux-gnu-as
+M68K_LD ?= m68k-linux-gnu-ld
+M68K_OBJCOPY ?= m68k-linux-gnu-objcopy
+
+tests/build/cat.bin: tests/testrom.s
+	mkdir -p tests/build
+	$(M68K_AS) -m68000 -o tests/build/testrom.o $<
+	$(M68K_LD) -Ttext=0 -o tests/build/testrom.elf tests/build/testrom.o
+	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/testrom.elf $@
+
+tests/build/selftest: tests/selftest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
+	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+
+tests/build/fdrom/cat.bin: tests/fdtest.s
+	mkdir -p tests/build/fdrom
+	$(M68K_AS) -m68000 -o tests/build/fdrom/fdtest.o $<
+	$(M68K_LD) -Ttext=0 -o tests/build/fdrom/fdtest.elf tests/build/fdrom/fdtest.o
+	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/fdrom/fdtest.elf $@
+
+tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
+	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+
+test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest
+	./tests/build/selftest
+	cp tests/disks/catterm.edsk tests/build/catterm.edsk
+	./tests/build/fdtest tests/build/catterm.edsk tests/build/fdrom
+	./catemu -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
+
+clean:
+	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h
+	rm -rf tests/build
+
+.PHONY: all test clean

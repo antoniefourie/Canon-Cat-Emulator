@@ -1,0 +1,79 @@
+/*
+ * Canon Cat (Model V777) machine emulation.
+ * Hardware details follow MAME's src/mame/canon/cat.cpp
+ * (Miodrag Milanovic & Jonathan Gevaryahu), which is the best
+ * public reference for this machine.
+ */
+#ifndef CAT_H
+#define CAT_H
+
+#include <stdint.h>
+#include "duart.h"
+
+#define CAT_XTAL        19968000.0
+#define CAT_CPU_HZ      (CAT_XTAL / 4)          /* 4.992 MHz 68000 */
+#define CAT_DUART_HZ    (CAT_XTAL * 2 / 11)     /* ~3.63 MHz */
+#define CAT_KTOBF_CYCLES 32768                  /* 6.5536 ms in CPU cycles */
+
+#define CAT_SCREEN_W    672
+#define CAT_SCREEN_H    344
+#define CAT_FPS         50
+
+#define CAT_ROM_SIZE    0x40000   /* 256 KB system ROM (4x 27C512) */
+#define CAT_SVRAM_SIZE  0x4000    /* 16 KB battery-backed SRAM */
+#define CAT_SVROM_SIZE  0x80000   /* spelling ROM window */
+#define CAT_DRAM_SIZE   0x80000   /* 512 KB (256 KB stock, 512 KB max) */
+
+typedef struct {
+    uint8_t rom[CAT_ROM_SIZE];
+    uint8_t svram[CAT_SVRAM_SIZE];
+    uint8_t svrom[CAT_SVROM_SIZE];
+    uint8_t dram[CAT_DRAM_SIZE];
+
+    duart_t duart;
+
+    /* gate array state */
+    uint16_t counter_6ms;
+    uint8_t  wdt_counter;
+    uint8_t  ktobf_ff;
+    uint8_t  video_enable;
+    uint8_t  video_invert;
+    uint16_t pr_cont;
+    uint8_t  keyboard_line;
+    uint16_t dipsw;             /* country code + diag switch */
+
+    uint8_t  kbd[8];            /* keyboard matrix rows, active low */
+
+    uint64_t cycles;            /* total CPU cycles executed */
+    uint64_t next_ktobf;
+    int      cycle_debt;        /* cycles overshot by the last slice */
+
+    int      trace;             /* instructions left to trace */
+    int      log_io;            /* log unhandled I/O accesses */
+} cat_t;
+
+extern cat_t cat;
+
+int  cat_load_roms(const char *dir);   /* returns 0 on success */
+void cat_init(void);
+void cat_reset(void);
+
+/* Run the CPU and devices for (about) n CPU cycles. */
+void cat_run(int cycles);
+
+/* Render the 1bpp framebuffer into 32-bit ARGB pixels (672x344). */
+void cat_render(uint32_t *pixels);
+
+/* Beeper level (0/1) */
+int  cat_speaker(void);
+
+/* Keyboard matrix: row 0-7, bit 0-7 */
+void cat_key(int row, int bit, int pressed);
+
+/* Exact CPU cycle count (valid inside memory callbacks too). */
+uint64_t cat_now(void);
+
+int  cat_load_svram(const char *path);
+int  cat_save_svram(const char *path);
+
+#endif
