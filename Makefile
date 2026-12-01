@@ -1,6 +1,7 @@
 # Canon Cat emulator
 #   make            build ./catemu (needs SDL2: apt install libsdl2-dev / brew install sdl2)
 #   make test       build and run the synthetic test ROM (needs m68k binutils)
+#   make romtest    floppy acceptance test with the real ROMs in ./roms (see scripts/)
 #   make clean
 
 CC      ?= cc
@@ -64,9 +65,22 @@ test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin 
 	cp tests/disks/catterm.edsk tests/build/catterm.edsk
 	./tests/build/fdtest tests/build/catterm.edsk tests/build/fdrom
 	./catemu -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
+	rm -f tests/build/script.ppm
+	./catemu -r tests/build -n tests/build/test.nv -d tests/build/catterm.edsk --headless 200 \
+		--script tests/script-smoke.script
+	test -s tests/build/script.ppm && echo "script smoke test OK"
+
+# Floppy acceptance test with the real Canon ROMs (docs/floppy-spec.md section 8).
+# Writes screenshots and the --log-fdc trace to tests/build/.
+romtest: catemu
+	mkdir -p tests/build
+	rm -f tests/build/diag.edsk tests/build/diag.nv
+	./catemu --diag -n tests/build/diag.nv --new-disk tests/build/diag.edsk --log-fdc \
+		--script scripts/diag-fdd-check.script --headless 12000 2> tests/build/diag-fdc.log
+	@echo "Check tests/build/diag-*.ppm and tests/build/diag-fdc.log (TIMING lines = model problems)"
 
 clean:
 	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h
 	rm -rf tests/build
 
-.PHONY: all test clean
+.PHONY: all test romtest clean

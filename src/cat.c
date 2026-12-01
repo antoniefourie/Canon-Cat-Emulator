@@ -367,6 +367,7 @@ void cat_init(void)
     duart_init(&cat.duart, CAT_DUART_HZ, CAT_CPU_HZ, duart_tx);
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    floppy_set_clock(cat_now);   /* disk insertion restarts the drive's spin-up */
 }
 
 void cat_reset(void)

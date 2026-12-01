@@ -24,8 +24,8 @@ start:
         lea     FD_CONT,%a4
 
         move.b  #0xc0,(%a4)           | drive 0, motor on, direction out
-1:      btst    #2,(%a2)              | wait READY
-        beq.s   1b
+1:      btst    #2,(%a2)              | wait /READY low (= ready)
+        bne.s   1b
 
 recal:  btst    #4,(%a2)              | /TRACK0 low = at track 0
         beq.s   at0

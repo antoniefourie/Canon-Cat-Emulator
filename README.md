@@ -15,7 +15,8 @@ make
 
 ## ROMs
 
-ROMs are not included. Put the Cat ROM files in a `roms/` folder. Either:
+Put the Cat ROM files in the `roms/` folder (this repo already has the
+three MAME sets there). Either:
 
 - unzip MAME's `cat.zip` there. Any of the three firmware sets is detected
   (v2.40, v2.40 recompiled, v1.74). The spelling ROM is optional.
@@ -35,6 +36,7 @@ ROMs are not included. Put the Cat ROM files in a `roms/` folder. Either:
 ./catemu --new-disk work.edsk    # create a blank, unformatted disk (format it on the Cat)
 ./catemu -d mydisk.edsk --wp     # write-protected
 ./catemu -d mydisk.edsk --log-fdc  # trace what the firmware does to the drive
+./catemu -d mydisk.edsk --fdc-settle  # noise for 21 ms after each head step, like the real drive
 ```
 
 Supported formats:
@@ -54,30 +56,49 @@ imaging your own with a Greaseweazle.
 
 ### How the drive is emulated (and what's still a guess)
 
-The drive mechanics follow the register bits that MAME's notes verified
-against the Cat source:
-- drive select, motor, step and direction
-- side, write gate
-- READY, write protect, track 0 and index
+The full spec, with sources, is in [`docs/floppy-spec.md`](docs/floppy-spec.md).
+It is based on the Canon Cat Workshop Manual and MAME's notes.
 
-The disk spins at 300 rpm. A decoded MFM byte passes the head every 32 µs
-(6250 bytes per track), and timing is exact to the CPU cycle.
+**Verified against the real firmware.** With the v2.40 ROM, the Cat's own
+diagnostics format a blank disk and then pass FDD Check, both read-only and
+write-before-read, over all 80 tracks with no errors (`make romtest`).
 
-How the gate array's data register behaves is **not publicly documented**.
-This emulation uses a permissive model:
-- **Reads:** `fd.drd` returns the byte-aligned byte under the head. Status
-  bit 7 is set when a new byte has arrived since the last data access, so
-  firmware that polls that bit works, and so does firmware that just reads
-  at the right pace.
-- **Writes:** with the write gate on, each byte written to `fd.dwr` goes into
-  the next 32 µs slot.
-- **Not modelled yet:** control bits 0 and 2 are unknown. Bit 0 freezes the
-  data register; bit 2 is only logged.
+What the Workshop Manual confirms:
+- Gate Array 3 runs off the CPU clock and only drives the drive lines and
+  separates read data into clock and data bits. The CPU moves every byte
+  itself, with interrupts masked. There's no DMA and no floppy interrupt.
+- GA3 has six drive outputs (select, motor, step, direction, side, write
+  gate) and four drive inputs (READY, write protect, track 0, index). So
+  control bits 0 and 2 and status bits 6 and 7 are internal to GA3.
+- The disk spins at 300 rpm (an index pulse every 200 ms) and READY comes
+  about 0.5 s after the motor starts. Inserting a disk while the motor runs
+  restarts that wait.
 
-The tests show the model works for a driver written the conventional way.
-The first run with the real ROMs will show whether the Cat's own driver
-agrees. If it doesn't load a disk, run with `--log-fdc` (and `--trace`) and
-compare what it does with this model, in `src/floppy.c`.
+What the ROM's own floppy driver shows (disassembly addresses are in the spec):
+- Status bits 2–5 are the raw **active-low** drive lines: b2 is **/READY**
+  (0 = ready).
+- Status b6 is **sync found**. Writing the control register with bit 0 = 0
+  arms the search; b6 sets when the next sync mark passes the head.
+- A byte takes exactly **160 CPU cycles** (6240 bytes per track). Writes
+  aren't polled: the ROM times them by instruction counts, and GA3's write
+  byte clock starts when the write gate goes on.
+- The ROM writes a sync mark (A1/C2 with a missing clock) by reading the
+  data register right after writing the byte.
+
+Timing is exact to the CPU cycle. `fd.drd` returns the byte-aligned byte under
+the head; status bit 7 is set when a new byte has arrived since the last data
+access. Control bit 2 is set at reset and never changes; its purpose is still
+unknown. With `--log-fdc`, every change of control bits 0 and 2 is logged with
+the track position and the bytes around it.
+
+`--log-fdc` also reports any access that breaks the drive's timing limits
+(direction set less than 10 µs before a step, write gate within 21 ms of a
+step, a step within 1 ms of the write gate turning off, reads while the
+head settles). The real firmware respects these limits, so a TIMING line
+means the emulated timing is off. The ROM's diagnostics produce none.
+
+`make romtest` runs the ROM's own floppy diagnostics with a script; see
+[`scripts/README.md`](scripts/README.md).
 
 ## Keys
 
@@ -133,9 +154,12 @@ The machine tests check:
 - the keyboard matrix
 - the interrupt rate (~152/s)
 - the beeper frequency (~1 kHz)
+- a scripted run (`--script`)
 
 The floppy tests use a real Cat disk image and check:
-- spin-up and READY
+- spin-up and READY (500 ms, restarted by inserting a disk, dropped when
+  deselected)
+- the timing-limit warnings and `--fdc-settle`
 - index pulses (5 per second)
 - seeking
 - reading, writing and formatting through the registers
@@ -144,6 +168,8 @@ The floppy tests use a real Cat disk image and check:
 
 Debugging aids:
 - `--trace N` disassembles the first N instructions.
+- `--script FILE` replays timed key presses, screenshots, eject/insert
+  (see [`scripts/README.md`](scripts/README.md)).
 - `--log-io` reports I/O the emulator doesn't handle yet.
 - `--headless N --screenshot f.ppm` runs without a window.
 
@@ -158,13 +184,18 @@ Done:
 - DUART interrupts
 - beeper
 - RS-232 output
-- floppy drive with eDSK/.img images (see "Disks" for what's still a guess)
+- floppy drive with eDSK/.img images, passing the ROM's own format and
+  FDD Check diagnostics
+
+Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
+empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
 
 Next, in order of usefulness:
 
-1. **Check the floppy against the real firmware.** Boot the ROMs with
-   `-d disk.edsk --log-fdc` and adjust `src/floppy.c` if the driver's
-   access pattern differs from the model.
+1. **Load and save real Cat documents.** The diagnostics pass; next, load
+   a catbox disk (`-d catterm.edsk`) in the editor and save one back.
+   The editor's disk code is Forth, not the diagnostic driver, so watch
+   `--log-fdc` for TIMING lines.
 2. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
    never fires.
 3. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could

@@ -1,0 +1,10 @@
+# Smoke test for --script (synthetic test ROM): keys, typing, screenshot, quit.
+0.5  tap   Space
+0.6  type  Hello, World.
+1.5  tap   LEAP-LEFT
+1.6  down  USE-FRONT
+1.7  up    USE-FRONT
+1.8  eject
+1.9  insert
+2.0  shot  tests/build/script.ppm
+2.1  quit

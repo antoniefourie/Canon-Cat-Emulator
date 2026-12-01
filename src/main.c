@@ -12,7 +12,12 @@
  *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img)
  *         --new-disk FILE   create a blank (unformatted) eDSK if missing, insert it
  *         --wp              write-protect the disk
- *         --log-fdc         log floppy controller activity to stderr
+ *         --log-fdc         log floppy controller activity and drive timing
+ *                           violations to stderr
+ *         --fdc-settle      return noise from the data register for 21 ms
+ *                           after a head step, like the real drive
+ *         --script FILE     timed key presses/actions, e.g. to drive the ROM's
+ *                           diagnostic menus (see scripts/README.md)
  *         --headless N      run N frames with no window, then exit
  *         --screenshot FILE write the final frame as a PPM (headless mode)
  *
@@ -88,6 +93,155 @@ static void handle_key(SDL_Scancode sc, int down)
     }
 }
 
+/* -------------------------------------------------------------- script --- */
+/*
+ * --script FILE: one action per line, "<seconds> <command> [argument]".
+ *   down KEY / up KEY / tap KEY   KEY = an SDL key name ("Space", "Return",
+ *                                 "Left Alt", "6") or a Cat name: LEAP-LEFT,
+ *                                 LEAP-RIGHT, USE-FRONT, UNDO, ERASE, PAGE
+ *   type TEXT                     tap each character of TEXT (rest of line)
+ *   shot FILE                     write a PPM screenshot
+ *   eject / insert                remove or re-insert the -d disk
+ *   quit                          stop (flushes the disk and SVRAM)
+ * Lines starting with # are comments. Times are from power-on.
+ */
+enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT };
+typedef struct { long frame; int kind; SDL_Scancode sc; char arg[256]; } script_ev_t;
+
+static script_ev_t *script;
+static int script_n, script_cap, script_pos;
+
+static void script_add(long frame, int kind, SDL_Scancode sc, const char *arg)
+{
+    script_ev_t *e;
+    if (script_n == script_cap) {
+        script_cap = script_cap ? script_cap * 2 : 64;
+        script = realloc(script, (size_t)script_cap * sizeof *script);
+        if (!script) { fprintf(stderr, "script: out of memory\n"); exit(1); }
+    }
+    e = &script[script_n++];
+    e->frame = frame; e->kind = kind; e->sc = sc;
+    snprintf(e->arg, sizeof e->arg, "%s", arg ? arg : "");
+}
+
+static SDL_Scancode key_by_name(const char *name)
+{
+    static const struct { const char *cat; SDL_Scancode sc; } alias[] = {
+        { "LEAP-LEFT", SDL_SCANCODE_LALT }, { "LEAP-RIGHT", SDL_SCANCODE_RALT },
+        { "USE-FRONT", SDL_SCANCODE_LCTRL }, { "UNDO", SDL_SCANCODE_BACKSLASH },
+        { "ERASE", SDL_SCANCODE_BACKSPACE }, { "PAGE", SDL_SCANCODE_PAGEDOWN },
+    };
+    size_t i;
+    for (i = 0; i < sizeof alias / sizeof alias[0]; i++)
+        if (!strcmp(name, alias[i].cat)) return alias[i].sc;
+    return SDL_GetScancodeFromName(name);
+}
+
+/* Character -> scancode (+ shift) for "type". US layout. */
+static SDL_Scancode key_for_char(char c, int *shift)
+{
+    static const char *const plain = " ,.;'/-=[]\\`";
+    static const SDL_Scancode plain_sc[] = {
+        SDL_SCANCODE_SPACE, SDL_SCANCODE_COMMA, SDL_SCANCODE_PERIOD, SDL_SCANCODE_SEMICOLON,
+        SDL_SCANCODE_APOSTROPHE, SDL_SCANCODE_SLASH, SDL_SCANCODE_MINUS, SDL_SCANCODE_EQUALS,
+        SDL_SCANCODE_LEFTBRACKET, SDL_SCANCODE_RIGHTBRACKET, SDL_SCANCODE_BACKSLASH, SDL_SCANCODE_GRAVE,
+    };
+    const char *p;
+    *shift = 0;
+    if (c >= 'a' && c <= 'z') return (SDL_Scancode)(SDL_SCANCODE_A + (c - 'a'));
+    if (c >= 'A' && c <= 'Z') { *shift = 1; return (SDL_Scancode)(SDL_SCANCODE_A + (c - 'A')); }
+    if (c >= '1' && c <= '9') return (SDL_Scancode)(SDL_SCANCODE_1 + (c - '1'));
+    if (c == '0') return SDL_SCANCODE_0;
+    p = strchr(plain, c);
+    if (c && p) return plain_sc[p - plain];
+    return SDL_SCANCODE_UNKNOWN;
+}
+
+#define TAP_HOLD_FRAMES 4      /* 80 ms: several 6.5 ms keyboard scans */
+#define TYPE_GAP_FRAMES 8      /* 160 ms between typed characters */
+
+static int load_script(const char *path)
+{
+    char line[512];
+    int lineno = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "script: can't open %s\n", path); return -1; }
+    while (fgets(line, sizeof line, f)) {
+        double t;
+        char cmd[32], arg[400] = "";
+        long fr;
+        int n;
+        lineno++;
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '#' || sscanf(line, "%lf %31s %n", &t, cmd, &n) < 2) continue;
+        snprintf(arg, sizeof arg, "%s", line + n);
+        fr = (long)(t * CAT_FPS + 0.5);
+        if (!strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "tap")) {
+            SDL_Scancode sc = key_by_name(arg);
+            if (sc == SDL_SCANCODE_UNKNOWN) {
+                fprintf(stderr, "script %s:%d: unknown key '%s'\n", path, lineno, arg);
+                fclose(f); return -1;
+            }
+            if (cmd[0] != 'u') script_add(fr, EV_DOWN, sc, NULL);
+            if (cmd[0] != 'd') script_add(cmd[0] == 't' ? fr + TAP_HOLD_FRAMES : fr, EV_UP, sc, NULL);
+        } else if (!strcmp(cmd, "type")) {
+            const char *c;
+            for (c = arg; *c; c++, fr += TYPE_GAP_FRAMES) {
+                int shift;
+                SDL_Scancode sc = key_for_char(*c, &shift);
+                if (sc == SDL_SCANCODE_UNKNOWN) {
+                    fprintf(stderr, "script %s:%d: can't type '%c'\n", path, lineno, *c);
+                    fclose(f); return -1;
+                }
+                if (shift) script_add(fr, EV_DOWN, SDL_SCANCODE_LSHIFT, NULL);
+                script_add(fr, EV_DOWN, sc, NULL);
+                script_add(fr + TAP_HOLD_FRAMES, EV_UP, sc, NULL);
+                if (shift) script_add(fr + TAP_HOLD_FRAMES, EV_UP, SDL_SCANCODE_LSHIFT, NULL);
+            }
+        } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
+        else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
+        else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, NULL);
+        else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
+        else {
+            fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
+            fclose(f); return -1;
+        }
+    }
+    fclose(f);
+    {   /* stable sort by frame (insertion sort: scripts are small) */
+        int i, j;
+        for (i = 1; i < script_n; i++) {
+            script_ev_t e = script[i];
+            for (j = i - 1; j >= 0 && script[j].frame > e.frame; j--) script[j + 1] = script[j];
+            script[j + 1] = e;
+        }
+    }
+    printf("script: %d events from %s\n", script_n, path);
+    return 0;
+}
+
+static int write_ppm(const char *path, const uint32_t *px);
+
+/* Run the script events due at this frame. Returns 1 on "quit". */
+static int script_step(long frame, const char *disk, int wp, uint32_t *pixels)
+{
+    while (script_pos < script_n && script[script_pos].frame <= frame) {
+        const script_ev_t *e = &script[script_pos++];
+        switch (e->kind) {
+        case EV_DOWN: handle_key(e->sc, 1); break;
+        case EV_UP:   handle_key(e->sc, 0); break;
+        case EV_SHOT:
+            cat_render(pixels);
+            if (write_ppm(e->arg, pixels) == 0) printf("script: %6.2fs wrote %s\n", frame / (double)CAT_FPS, e->arg);
+            break;
+        case EV_EJECT:  if (fd.inserted) floppy_eject(); break;
+        case EV_INSERT: if (!fd.inserted && disk) floppy_insert(disk, wp); break;
+        case EV_QUIT:   return 1;
+        }
+    }
+    return 0;
+}
+
 /* ---------------------------------------------------------- utilities --- */
 
 static int write_ppm(const char *path, const uint32_t *px)
@@ -130,14 +284,16 @@ static void usage(void)
     fprintf(stderr,
         "usage: catemu [-r romdir] [-n nvram] [-s scale] [--crt] [--diag]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
-        "              [--trace N] [--log-io] [--headless N] [--screenshot file.ppm]\n");
+        "              [--fdc-settle] [--script file] [--trace N] [--log-io]\n"
+        "              [--headless N] [--screenshot file.ppm]\n");
 }
 
 /* --------------------------------------------------------------- main --- */
 
 int main(int argc, char **argv)
 {
-    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *disk = NULL;
+    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *disk = NULL, *scriptfile = NULL;
+    long frame = 0;
     int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, newdisk = 0, i;
     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
     static int16_t audio[SAMPLES_PER_FRAME];
@@ -158,6 +314,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--new-disk") && more) { disk = argv[++i]; newdisk = 1; }
         else if (!strcmp(a, "--wp")) wp = 1;
         else if (!strcmp(a, "--log-fdc")) fd.log = 1;
+        else if (!strcmp(a, "--fdc-settle")) fd.settle_noise = 1;
+        else if (!strcmp(a, "--script") && more) scriptfile = argv[++i];
         else if (!strcmp(a, "--headless") && more) headless = atoi(argv[++i]);
         else if (!strcmp(a, "--screenshot") && more) shot = argv[++i];
         else { usage(); return 1; }
@@ -171,6 +329,7 @@ int main(int argc, char **argv)
     }
     if (cat_load_svram(nvram) == 0) printf("SVRAM: restored from %s\n", nvram);
     if (diag) cat.dipsw &= 0x7fff;
+    if (scriptfile && load_script(scriptfile) != 0) return 1;
     if (disk) {
         FILE *f = fopen(disk, "rb");
         if (f) fclose(f);
@@ -182,7 +341,11 @@ int main(int argc, char **argv)
     /* ---- headless: for testing and debugging ---- */
     if (headless > 0) {
         int f;
-        for (f = 0; f < headless; f++) run_frame(NULL);
+        for (f = 0; f < headless; f++) {
+            if (script_step(frame, disk, wp, pixels)) break;
+            run_frame(NULL);
+            frame++;
+        }
         cat_render(pixels);
         if (shot && write_ppm(shot, pixels) == 0) printf("wrote %s\n", shot);
         floppy_flush();
@@ -241,7 +404,9 @@ int main(int argc, char **argv)
                 }
             }
 
+            if (script_step(frame, disk, wp, pixels)) running = 0;
             run_frame(audio);
+            frame++;
             if (dev && SDL_GetQueuedAudioSize(dev) < sizeof audio * 6)
                 SDL_QueueAudio(dev, audio, sizeof audio);
 
