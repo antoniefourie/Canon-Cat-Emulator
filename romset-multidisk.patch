@@ -1,0 +1,335 @@
+--- a/src/cat.c
++++ b/src/cat.c
+@@ -34,17 +34,19 @@
+ typedef struct {
+     const char *name;
+     const char *h0, *l0, *h1, *l1;  /* even/odd bytes of each 128 KB half */
++    const char *id;                 /* for --romset */
+ } romset_t;
+ 
+ /* File names as used by MAME's "cat" set (unzip cat.zip into one folder). */
+ static const romset_t romsets[] = {
++    /* name, then the short id used by --romset */
+     { "v2.40 (Boulton/Bumgarner dump)",
+-      "boulth0.ic4", "boultl0.ic2", "boulth1.ic5", "boultl1.ic3" },
++      "boulth0.ic4", "boultl0.ic2", "boulth1.ic5", "boultl1.ic3", "240" },
+     { "v2.40 (recompiled from recovered source)",
+-      "r240h0.ic4", "r240l0.ic2", "r240h1.ic5", "r240l1.ic3" },
++      "r240h0.ic4", "r240l0.ic2", "r240h1.ic5", "r240l1.ic3", "240r" },
+     { "v1.74",
+       "r74__0h__75a6.yellow.ic4", "r74__0l__c18c.blue.ic2",
+-      "r74__1h__3c37.white.ic5", "r74__1l__c8a3.green.ic3" },
++      "r74__1h__3c37.white.ic5", "r74__1l__c8a3.green.ic3", "174" },
+ };
+ 
+ static const char *SVROM_NAME = "uv1__nh7-0684__hn62301apc11__7h1.ic6";
+@@ -69,6 +71,18 @@
+     for (i = 0; i < n; i++) dst[i * 2 + odd] = src[i];
+ }
+ 
++/* Which MAME set to use: NULL = the first one found. */
++static const char *want_set;
++
++int cat_select_romset(const char *id)
++{
++    size_t s;
++    for (s = 0; s < sizeof romsets / sizeof romsets[0]; s++)
++        if (!strcmp(id, romsets[s].id)) { want_set = romsets[s].id; return 0; }
++    fprintf(stderr, "ROM: unknown --romset '%s' (use 240, 240r or 174)\n", id);
++    return -1;
++}
++
+ int cat_load_roms(const char *dir)
+ {
+     static uint8_t tmp[0x20000];
+@@ -77,8 +91,8 @@
+ 
+     memset(cat.rom, 0xff, sizeof cat.rom);
+ 
+-    /* 1) a single pre-interleaved 256 KB image */
+-    if (load_file(dir, "cat.bin", cat.rom, CAT_ROM_SIZE) == CAT_ROM_SIZE) {
++    /* 1) a single pre-interleaved 256 KB image (unless a set was asked for) */
++    if (!want_set && load_file(dir, "cat.bin", cat.rom, CAT_ROM_SIZE) == CAT_ROM_SIZE) {
+         printf("ROM: loaded cat.bin\n");
+         ok = 1;
+     }
+@@ -86,6 +100,7 @@
+     /* 2) one of the MAME ROM sets (four 27C512s) */
+     for (s = 0; !ok && s < sizeof romsets / sizeof romsets[0]; s++) {
+         const romset_t *r = &romsets[s];
++        if (want_set && strcmp(want_set, r->id)) continue;
+         if (load_file(dir, r->h0, tmp, 0x10000) != 0x10000) continue;
+         interleave(cat.rom + 0x00000, tmp, 0x10000, 0);
+         if (load_file(dir, r->l0, tmp, 0x10000) != 0x10000) continue;
+@@ -98,7 +113,8 @@
+         ok = 1;
+     }
+     if (!ok) {
+-        fprintf(stderr, "ROM: no Canon Cat system ROMs found in '%s'\n", dir);
++        if (want_set) fprintf(stderr, "ROM: ROM set %s not found in '%s'\n", want_set, dir);
++        else fprintf(stderr, "ROM: no Canon Cat system ROMs found in '%s'\n", dir);
+         return -1;
+     }
+ 
+--- a/src/cat.h
++++ b/src/cat.h
+@@ -54,6 +54,7 @@
+ 
+ extern cat_t cat;
+ 
++int  cat_select_romset(const char *id);   /* "240", "240r" or "174"; call before cat_load_roms */
+ int  cat_load_roms(const char *dir);   /* returns 0 on success */
+ void cat_init(void);
+ void cat_reset(void);
+--- a/src/main.c
++++ b/src/main.c
+@@ -3,13 +3,19 @@
+  *
+  *   catemu [options]
+  *     -r, --roms DIR        folder with the Cat ROMs (default: roms)
++ *         --romset ID       which MAME ROM set: 240 (default if present),
++ *                           240r (recompiled) or 174 (v1.74, needed by the
++ *                           catbox bootable demo disks)
+  *     -n, --nvram FILE      battery-backed SVRAM file (default: cat.nv)
+  *     -s, --scale N         window scale (default 2)
+  *         --crt             stretch to a 4:3 picture like the Cat's CRT
+  *         --diag            boot with the diagnostic-mode switch set
+  *         --trace N         disassemble the first N instructions to stderr
+  *         --log-io          log unhandled I/O accesses to stderr
+- *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img)
++ *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img).
++ *                           Give -d up to 8 times for a multi-disk set: the
++ *                           first is inserted, F9 ejects, the next F9 inserts
++ *                           the following disk.
+  *         --new-disk FILE   create a blank (unformatted) eDSK if missing, insert it
+  *         --wp              write-protect the disk
+  *         --log-fdc         log floppy controller activity and drive timing
+@@ -25,7 +31,7 @@
+  *          Ctrl or Cmd       = USE FRONT    Backspace = ERASE   \ = UNDO
+  *          Page Up/Down      = DOCUMENT/PAGE  Caps Lock = SHIFT LOCK
+  *          F1 / F2 = international left/right shift keys
+- *          F9 = eject / re-insert disk   F11 = reset   F12 = screenshot (catemu.ppm)
++ *          F9 = eject / insert the next -d disk   F11 = reset   F12 = screenshot
+  */
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -101,7 +107,8 @@
+  *                                 LEAP-RIGHT, USE-FRONT, UNDO, ERASE, PAGE
+  *   type TEXT                     tap each character of TEXT (rest of line)
+  *   shot FILE                     write a PPM screenshot
+- *   eject / insert                remove or re-insert the -d disk
++ *   eject                         remove the disk
++ *   insert [FILE]                 insert FILE (default: the next -d disk)
+  *   quit                          stop (flushes the disk and SVRAM)
+  * Lines starting with # are comments. Times are from power-on.
+  */
+@@ -200,7 +207,7 @@
+             }
+         } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
+         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
+-        else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, NULL);
++        else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, arg);
+         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
+         else {
+             fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
+@@ -223,7 +230,19 @@
+ static int write_ppm(const char *path, const uint32_t *px);
+ 
+ /* Run the script events due at this frame. Returns 1 on "quit". */
+-static int script_step(long frame, const char *disk, int wp, uint32_t *pixels)
++/* -d disks: the first is inserted at power-on; F9/insert cycle through them */
++#define MAX_DISKS 8
++static const char *disks[MAX_DISKS];
++static int n_disks, cur_disk;
++
++static void insert_next_disk(int wp)
++{
++    if (!n_disks) return;
++    cur_disk = (cur_disk + 1) % n_disks;
++    floppy_insert(disks[cur_disk], wp);
++}
++
++static int script_step(long frame, int wp, uint32_t *pixels)
+ {
+     while (script_pos < script_n && script[script_pos].frame <= frame) {
+         const script_ev_t *e = &script[script_pos++];
+@@ -235,7 +254,12 @@
+             if (write_ppm(e->arg, pixels) == 0) printf("script: %6.2fs wrote %s\n", frame / (double)CAT_FPS, e->arg);
+             break;
+         case EV_EJECT:  if (fd.inserted) floppy_eject(); break;
+-        case EV_INSERT: if (!fd.inserted && disk) floppy_insert(disk, wp); break;
++        case EV_INSERT: {
++            if (fd.inserted) floppy_eject();
++            if (e->arg[0]) floppy_insert(e->arg, wp);
++            else insert_next_disk(wp);
++            break;
++        }
+         case EV_QUIT:   return 1;
+         }
+     }
+@@ -282,7 +306,7 @@
+ static void usage(void)
+ {
+     fprintf(stderr,
+-        "usage: catemu [-r romdir] [-n nvram] [-s scale] [--crt] [--diag]\n"
++        "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
+         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
+         "              [--fdc-settle] [--script file] [--trace N] [--log-io]\n"
+         "              [--headless N] [--screenshot file.ppm]\n");
+@@ -292,9 +316,9 @@
+ 
+ int main(int argc, char **argv)
+ {
+-    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *disk = NULL, *scriptfile = NULL;
++    const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *scriptfile = NULL;
+     long frame = 0;
+-    int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, newdisk = 0, i;
++    int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
+     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
+     static int16_t audio[SAMPLES_PER_FRAME];
+ 
+@@ -304,14 +328,22 @@
+         const char *a = argv[i];
+         int more = i + 1 < argc;
+         if ((!strcmp(a, "-r") || !strcmp(a, "--roms")) && more) romdir = argv[++i];
++        else if (!strcmp(a, "--romset") && more) { if (cat_select_romset(argv[++i])) return 1; }
+         else if ((!strcmp(a, "-n") || !strcmp(a, "--nvram")) && more) nvram = argv[++i];
+         else if ((!strcmp(a, "-s") || !strcmp(a, "--scale")) && more) scale = atoi(argv[++i]);
+         else if (!strcmp(a, "--crt")) crt = 1;
+         else if (!strcmp(a, "--diag")) diag = 1;
+         else if (!strcmp(a, "--trace") && more) cat.trace = atoi(argv[++i]);
+         else if (!strcmp(a, "--log-io")) cat.log_io = 1;
+-        else if ((!strcmp(a, "-d") || !strcmp(a, "--disk")) && more) disk = argv[++i];
+-        else if (!strcmp(a, "--new-disk") && more) { disk = argv[++i]; newdisk = 1; }
++        else if ((!strcmp(a, "-d") || !strcmp(a, "--disk") || !strcmp(a, "--new-disk")) && more) {
++            if (n_disks == MAX_DISKS) { fprintf(stderr, "at most %d disks\n", MAX_DISKS); return 1; }
++            disks[n_disks++] = argv[++i];
++            if (!strcmp(a, "--new-disk")) {             /* create it if it doesn't exist */
++                FILE *f = fopen(argv[i], "rb");
++                if (f) fclose(f);
++                else if (floppy_create_blank(argv[i]) != 0) return 1;
++            }
++        }
+         else if (!strcmp(a, "--wp")) wp = 1;
+         else if (!strcmp(a, "--log-fdc")) fd.log = 1;
+         else if (!strcmp(a, "--fdc-settle")) fd.settle_noise = 1;
+@@ -330,11 +362,8 @@
+     if (cat_load_svram(nvram) == 0) printf("SVRAM: restored from %s\n", nvram);
+     if (diag) cat.dipsw &= 0x7fff;
+     if (scriptfile && load_script(scriptfile) != 0) return 1;
+-    if (disk) {
+-        FILE *f = fopen(disk, "rb");
+-        if (f) fclose(f);
+-        else if (newdisk && floppy_create_blank(disk) != 0) return 1;
+-        if (floppy_insert(disk, wp) != 0) return 1;
++    if (n_disks) {
++        if (floppy_insert(disks[0], wp) != 0) return 1;
+     }
+     cat_reset();
+ 
+@@ -342,7 +371,7 @@
+     if (headless > 0) {
+         int f;
+         for (f = 0; f < headless; f++) {
+-            if (script_step(frame, disk, wp, pixels)) break;
++            if (script_step(frame, wp, pixels)) break;
+             run_frame(NULL);
+             frame++;
+         }
+@@ -392,7 +421,7 @@
+                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F11) { cat_reset(); continue; }
+                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F9) {
+                         if (fd.inserted) floppy_eject();
+-                        else if (disk) floppy_insert(disk, wp);
++                        else insert_next_disk(wp);
+                         continue;
+                     }
+                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F12) {
+@@ -404,7 +433,7 @@
+                 }
+             }
+ 
+-            if (script_step(frame, disk, wp, pixels)) running = 0;
++            if (script_step(frame, wp, pixels)) running = 0;
+             run_frame(audio);
+             frame++;
+             if (dev && SDL_GetQueuedAudioSize(dev) < sizeof audio * 6)
+--- a/README.md
++++ b/README.md
+@@ -19,7 +19,9 @@
+ three MAME sets there). Either:
+ 
+ - unzip MAME's `cat.zip` there. Any of the three firmware sets is detected
+-  (v2.40, v2.40 recompiled, v1.74). The spelling ROM is optional.
++  (v2.40, v2.40 recompiled, v1.74); v2.40 is used if present. Choose one
++  with `--romset 240`, `--romset 240r` or `--romset 174`. The spelling ROM
++  is optional.
+ - or provide one pre-interleaved 256 KB image named `cat.bin`.
+ 
+ ```sh
+@@ -35,10 +37,26 @@
+ ./catemu -d mydisk.edsk          # insert an existing Cat disk image
+ ./catemu --new-disk work.edsk    # create a blank, unformatted disk (format it on the Cat)
+ ./catemu -d mydisk.edsk --wp     # write-protected
++./catemu -d disk1.edsk -d disk2.edsk  # multi-disk set: F9 ejects, F9 again inserts the next
+ ./catemu -d mydisk.edsk --log-fdc  # trace what the firmware does to the drive
+ ./catemu -d mydisk.edsk --fdc-settle  # noise for 21 ms after each head step, like the real drive
+ ```
+ 
++### Bootable demo disks (catbox)
++
++The [catbox](https://github.com/classilla/catbox) example disks with a boot
++payload (the slideshow, and any disk made with `catcpic`) **only work with the
++v1.74 ROM**. On v2.40 the payload doesn't run and the Cat just shows the disk's
++document (for the slideshow, its Forth source). Use `--romset 174`:
++
++```sh
++./catemu --romset 174 --wp -d slideshow.edsk -d slideshow_2.edsk
++```
++
++When the Mac with the blinking question mark appears, press **F9** to eject
++the first disk, then **F9** again to insert the second. UNDO ends the slideshow.
++`--wp` keeps the downloaded images from being modified.
++
+ Supported formats:
+ 
+ - **Extended CPC DSK (`.edsk`)**: the format Greaseweazle and the catbox
+@@ -48,7 +66,8 @@
+ - **Raw `.img`** (409600 bytes = 80 tracks × 10 × 512): read and write.
+ 
+ Changes are written back to the image when the Cat switches the drive
+-motor off, on eject (**F9**, which also re-inserts) and on exit.
++motor off, on eject (**F9**; pressing it again inserts the next `-d` disk)
++and on exit.
+ 
+ You can get real Cat disks from
+ [catbox](https://github.com/classilla/catbox) (`examples/*/*.edsk`) or by
+@@ -111,6 +130,7 @@
+ | DOCUMENT/PAGE | Page Up / Page Down |
+ | SHIFT LOCK | Caps Lock |
+ | international shift keys | F1 / F2 |
++| *emulator:* eject / insert next disk | F9 |
+ | *emulator:* reset / screenshot | F11 / F12 |
+ 
+ **Getting into Forth** (from the MAME notes):
+--- a/memory.md
++++ b/memory.md
+@@ -49,11 +49,16 @@
+ 
+ ## CLI
+ 
+-`-r romdir` (default `roms`), `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
++`-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
+ `--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
+ `--headless N`, `--screenshot f.ppm`.
+ 
+-Hotkeys: F9 ejects or re-inserts the disk, F11 resets, F12 takes a screenshot.
++`-d` can be given up to 8 times (multi-disk sets). Hotkeys: F9 ejects, or inserts the next `-d`
++disk; F11 resets; F12 takes a screenshot.
++
++catbox bootable disks (`catcpic` payload, e.g. the slideshow) need `--romset 174`: the payload
++only runs on v1.74. On v2.40 the disk loads as a plain document (the Forth source). Verified:
++`--romset 174 -d slideshow.edsk -d slideshow_2.edsk` boots, prompts for disk 2, runs the slides.
+ 
+ ROMs come from MAME's `cat.zip`, unzipped into one folder. All three sets are detected (v2.40,
+ v2.40 recompiled, v1.74). A single 256 KB interleaved `cat.bin` also works. The spelling ROM is

@@ -1,36 +1,67 @@
 /*
  * Canon Cat floppy drive + Gate Array 3 floppy interface.
+ * Spec and sources: docs/floppy-spec.md ([WM n-n] = Canon Cat Workshop Manual page).
  *
  * ---------------------------------------------------------------------------
- * What is known (MAME cat.cpp, verified there against the Cat source/Forth):
+ * Hardware facts
  *
- *   fd.cont  800000 (R/W, high byte; all bits read back)
- *     b7 /DRIVESELECT (1 = drive 0)   b6 MOTOR ON      b5 STEP
- *     b4 /SIDESEL (1 = side 1)        b3 /DIRECTION (1 = in)
- *     b2 unknown                      b1 WRITE GATE    b0 unknown ("freeze")
+ *   - GA3 is an 8-bit device on D8-D15 decoded by A1-A4 only [WM 3-42], so its
+ *     registers are the high byte of the words at 800000-80001E.
+ *   - GA3 is clocked from the CPU clock (pin CPUCK) [WM 3-42]. Its "FDD
+ *     controller + counter" block separates the drive's raw read data into
+ *     clock and data bits [WM 1-7, 2-8]. Byte timing therefore derives from
+ *     the CPU cycle count exactly, which is what this file does.
+ *   - No DMA and no floppy interrupt: GA3 has no IRQ pin, and the CPU moves
+ *     every byte itself with all interrupts masked [WM 1-7, 3-42].
+ *   - GA3 has exactly six drive control outputs (DS0, MON, STEP, DIR, SIDE1,
+ *     WGATE) and four drive status inputs (READY, WRP, TRK00, INDEX)
+ *     [WM 3-42]. So fd.cont b0/b2 and fd.status b6/b7 are INTERNAL GA3
+ *     functions; they never reach the drive.
  *
- *   fd.status 800008 (R, high byte)
- *     b7 unknown (see below)          b6 drive-select echo (?)
- *     b5 /INDEX (0 = index hole)      b4 /TRACK0 (0 = on track 0)
- *     b3 /WRITE PROTECT (1 = writable) b2 READY
+ *   fd.cont  800000 (R/W, high byte; all bits read back) [MAME]
+ *     b7 DS0 (1 = drive selected)     b6 MOTOR ON      b5 STEP
+ *     b4 SIDE1                        b3 DIR (1 = in)  b1 WRITE GATE
+ *     b2 internal, unknown (the ROM sets it at reset and never changes it)
+ *     b0 internal: writing fd.cont with b0 = 0 arms the sync search
+ *        (ROM 0x86E / 0x8EE do "bclr #0" before every header/data search)
+ *
+ *   fd.status 800008 (R, high byte). Bits 2-5 are the raw active-low drive
+ *   lines; bits 6-7 are GA3 state. Polarities checked against the ROM:
+ *     b7 byte ready (the ROM polls it with "bpl")
+ *     b6 SYNC FOUND: a sync mark has passed since the search was armed
+ *        (the ROM waits for it before looking for FE/FB, ROM 0x87E)
+ *     b5 /INDEX (0 = index hole)        b4 /TRACK0 (0 = on track 0)
+ *     b3 /WRITE PROTECT (0 = protected) b2 /READY (0 = ready; the ROM aborts
+ *        every seek, format and transfer when it reads 1, ROM 0xD5C, 0xE40)
  *
  *   fd.drd / fd.dwr 800006 (R/W, high byte): the data byte
  *
- * What is NOT publicly documented is the exact behaviour of the data
- * register (when a new byte is latched, how byte framing/sync is found,
- * how missing-clock sync marks are written). This file uses a deliberately
- * permissive model so the firmware can work whichever way it does it:
+ * Drive timing [WM 3-9 .. 3-13]: 300 rpm (index every 200 +/- 3 ms, pulse
+ * 1-5 ms), READY ~0.5 s after MOTOR ON, DIR setup >= 10 us before STEP, 21 ms
+ * head settle after STEP, 1 ms erase after WRITE GATE off. With --log-fdc,
+ * violations of these limits are reported (they suggest the emulated timing
+ * is wrong, since the real firmware honours them).
+ *
+ * ---------------------------------------------------------------------------
+ * Model of the data register (NOT publicly documented; deliberately
+ * permissive so the firmware can work whichever way it does it):
  *
  *   - The disk spins continuously; one decoded MFM byte passes the head every
- *     32 us (159.744 CPU cycles), 6250 bytes per 200 ms revolution.
+ *     160 CPU cycles, 6240 bytes per 200 ms revolution.
  *   - Reading fd.drd returns the byte currently under the head, already
  *     byte-aligned (as if the gate array had found sync on the A1 marks).
- *   - Status b7 is modelled as "new byte since the last data access"
- *     (MAME notes it as an unknown that toggles during drive activity).
- *     Firmware that polls it, or that simply reads at the right pace, both work.
+ *   - Status b7 is "new byte since the last data access", which fits GA3's
+ *     bit counter.
+ *   - Sync marks (A1/C2 with a missing clock) are kept per byte in mark[].
+ *     Writing fd.cont with b0 = 0 clears status b6 and starts a search; b6
+ *     sets when the next marked byte passes the head.
  *   - With WRITE GATE on, each byte written to fd.dwr is laid down in the next
- *     32 us slot; if the CPU is late, the previous byte repeats.
- *   - fd.cont b0, when set, freezes the data register (per MAME's notes).
+ *     160-cycle slot; if the CPU is late, the previous byte repeats. The ROM
+ *     times its writes by instruction counts, exactly 160 cycles per byte.
+ *   - Reading fd.drd while writing marks the byte in the write register as a
+ *     sync mark: the ROM does that right after every A1/C2 it writes and
+ *     after no other byte (ROM 0x6D2, 0x75C, 0x796).
+ *   - fd.cont b0 = 1 also freezes the data register (per MAME's notes).
  *
  * Run with --log-fdc to see how the real firmware drives the interface;
  * that's the place to refine this model.
@@ -67,10 +98,55 @@ uint16_t fd_crc16(const uint8_t *p, int n, uint16_t crc)
     return crc;
 }
 
-static uint64_t slot_of(uint64_t now) { return now * 1000 / FD_CYCLES_PER_BYTE_X1000; }
+static uint64_t slot_of(uint64_t now) { return now / FD_CYCLES_PER_BYTE; }
 static int pos_of(uint64_t slot) { return (int)(slot % FD_TRACK_LEN); }
 
 static double ms(uint64_t cycles) { return cycles / 4992.0; }
+
+static uint64_t (*clock_fn)(void);
+
+/* ---- spindle: READY needs the disk at full speed. A motor that is switched
+ * off and straight back on (the ROM and catbox's slideshow do this) keeps
+ * spinning, so READY stays; from standstill it takes 500 ms. */
+static uint64_t spin_level_at(uint64_t now)
+{
+    uint64_t dt = now > fd.spin_t ? now - fd.spin_t : 0;
+    if (fd.spin_up) {
+        uint64_t l = fd.spin_level + dt;
+        return l > FD_SPINUP_CYCLES ? FD_SPINUP_CYCLES : l;
+    } else {
+        uint64_t drop = dt * FD_SPINUP_CYCLES / FD_COAST_CYCLES;
+        return drop >= fd.spin_level ? 0 : fd.spin_level - drop;
+    }
+}
+
+/* Re-anchor the spindle at 'now' and set whether it is being driven. */
+static void spin_set(uint64_t now, int driven, int stopped)
+{
+    fd.spin_level = stopped ? 0 : spin_level_at(now);
+    fd.spin_t = now;
+    fd.spin_up = driven;
+}
+void floppy_set_clock(uint64_t (*now_fn)(void)) { clock_fn = now_fn; }
+
+/* Timing-limit warnings (only with --log-fdc). The first few of each kind are
+ * printed; the totals are reported when the motor goes off. */
+enum { W_DIR_SETUP, W_WG_SETTLE, W_ERASE, W_READ_SETTLE };
+static const char *const warn_name[4] = {
+    "DIR changed < 10 us before STEP",
+    "WRITE GATE on < 21 ms after STEP",
+    "STEP/deselect < 1 ms after WRITE GATE off",
+    "data read < 21 ms after STEP (head settling)",
+};
+#define WARN_PRINT_MAX 5
+
+static void timing_warn(int kind, uint64_t now, uint64_t gap)
+{
+    if (!fd.log) return;
+    if (++fd.warn_count[kind] <= WARN_PRINT_MAX)
+        fprintf(stderr, "[fdc] %9.2fms TIMING: %s (gap %.3f ms)%s\n", ms(now), warn_name[kind],
+                ms(gap), fd.warn_count[kind] == WARN_PRINT_MAX ? " - further ones counted only" : "");
+}
 
 /* -------------------------------------------- sector <-> track bytes --- */
 
@@ -90,8 +166,10 @@ static void build_track(fd_track_t *t, const sector_t *s, int nsec)
     uint8_t *d = t->data;
 
 #define PUT(b) do { if (pos < FD_TRACK_LEN) d[pos++] = (uint8_t)(b); } while (0)
+#define PUTM(b) do { if (pos < FD_TRACK_LEN) { t->mark[pos] = 1; d[pos++] = (uint8_t)(b); } } while (0)
 
     memset(t->data, 0x4e, FD_TRACK_LEN);
+    memset(t->mark, 0, FD_TRACK_LEN);
     t->formatted = nsec > 0;
     if (!nsec) { memset(t->data, 0, FD_TRACK_LEN); return; }
 
@@ -102,7 +180,7 @@ static void build_track(fd_track_t *t, const sector_t *s, int nsec)
 
     for (k = 0; k < 80; k++) PUT(0x4e);           /* gap 4a */
     for (k = 0; k < 12; k++) PUT(0x00);
-    PUT(0xc2); PUT(0xc2); PUT(0xc2); PUT(0xfc);   /* index address mark */
+    PUTM(0xc2); PUTM(0xc2); PUTM(0xc2); PUT(0xfc);   /* index address mark */
     for (k = 0; k < 50; k++) PUT(0x4e);           /* gap 1 */
 
     for (i = 0; i < nsec; i++) {
@@ -113,7 +191,8 @@ static void build_track(fd_track_t *t, const sector_t *s, int nsec)
         if ((sc->st1 & 0x20) && !(sc->st2 & 0x20)) crc ^= 0x5555;   /* ID CRC error */
 
         for (k = 0; k < 12; k++) PUT(0x00);
-        for (k = 0; k < 8; k++) PUT(hdr[k]);
+        for (k = 0; k < 3; k++) PUTM(hdr[k]);
+        for (k = 3; k < 8; k++) PUT(hdr[k]);
         PUT(crc >> 8); PUT(crc);
         for (k = 0; k < 22; k++) PUT(0x4e);       /* gap 2 */
 
@@ -121,7 +200,8 @@ static void build_track(fd_track_t *t, const sector_t *s, int nsec)
             uint8_t am = (sc->st2 & 0x40) ? 0xf8 : 0xfb;  /* deleted / normal data */
             uint8_t pre[4] = { 0xa1, 0xa1, 0xa1, am };
             for (k = 0; k < 12; k++) PUT(0x00);
-            for (k = 0; k < 4; k++) PUT(pre[k]);
+            for (k = 0; k < 3; k++) PUTM(pre[k]);
+            PUT(pre[3]);
             crc = fd_crc16(pre, 4, 0xffff);
             crc = fd_crc16(sc->data, size, crc);
             if (sc->st2 & 0x20) crc ^= 0x5555;    /* data CRC error */
@@ -131,6 +211,7 @@ static void build_track(fd_track_t *t, const sector_t *s, int nsec)
         for (k = 0; k < gap3; k++) PUT(0x4e);     /* gap 3 */
     }
 #undef PUT
+#undef PUTM
 }
 
 static uint8_t tb(const fd_track_t *t, int i) { return t->data[((i % FD_TRACK_LEN) + FD_TRACK_LEN) % FD_TRACK_LEN]; }
@@ -227,6 +308,7 @@ static void clear_tracks(void)
     int t;
     for (t = 0; t < FD_TRACKS; t++) {
         memset(fd.trk[t].data, 0, FD_TRACK_LEN);
+        memset(fd.trk[t].mark, 0, FD_TRACK_LEN);
         fd.trk[t].formatted = 0;
         fd.trk[t].dirty = 0;
     }
@@ -309,6 +391,8 @@ int floppy_insert(const char *path, int write_protect)
 
     snprintf(fd.path, sizeof fd.path, "%s", path);
     fd.inserted = 1;
+    /* a newly inserted disk starts from standstill */
+    spin_set(clock_fn ? clock_fn() : 0, (fd.ctrl & CTRL_MOTOR) != 0, 1);
     fd.dirty = 0;
     fd.write_protect = write_protect;
     {
@@ -466,19 +550,37 @@ static uint8_t byte_at(uint64_t slot)
     return t->data[pos_of(slot)];
 }
 
+/* GA3's write byte clock starts when WRITE GATE goes on, so the CPU's
+ * cycle-timed writes keep a fixed phase to it (the ROM's first write comes
+ * ~30 cycles after the gate, then one every 160 cycles). Track slot of the
+ * write byte in progress at 'now': */
+static uint64_t wr_slot_at(uint64_t now)
+{
+    return fd.wr_base + (now - fd.wr_origin) / FD_CYCLES_PER_BYTE;
+}
+
+/* The byte counter behind status b7: the write clock while writing, the
+ * read clock otherwise. */
+static uint64_t cur_slot(uint64_t now)
+{
+    return fd.writing ? wr_slot_at(now) : slot_of(now);
+}
+
 static void write_catch_up(uint64_t now)
 {
-    uint64_t end = slot_of(now);
+    uint64_t end = wr_slot_at(now);
     fd_track_t *t;
     int count = 0;
     if (!fd.writing || fd.head >= FD_TRACKS) return;
     t = &fd.trk[fd.head];
     if (!t->formatted) {                 /* first write to blank media */
         memset(t->data, 0x4e, FD_TRACK_LEN);
+        memset(t->mark, 0, FD_TRACK_LEN);
         t->formatted = 1;
     }
     while (fd.wr_slot < end && count < FD_TRACK_LEN) {
         t->data[pos_of(fd.wr_slot)] = fd.wr_hold;
+        t->mark[pos_of(fd.wr_slot)] = fd.wr_mark;
         fd.wr_slot++;
         count++;
     }
@@ -493,6 +595,22 @@ static void end_write(uint64_t now)
     fd.writing = 0;
 }
 
+/* Status b6: has a sync mark passed the head since the search was armed? */
+static void update_sync(uint64_t now)
+{
+    uint64_t end = slot_of(now);
+    const fd_track_t *t;
+    int n = 0;
+    if (!fd.sync_armed || fd.sync_found || !spinning() || fd.head >= FD_TRACKS) return;
+    t = &fd.trk[fd.head];
+    if (!t->formatted) { if (end > fd.sync_next) fd.sync_next = end; return; }
+    if (fd.sync_next >= end) return;
+    if (end - fd.sync_next > FD_TRACK_LEN) fd.sync_next = end - FD_TRACK_LEN;
+    for (; fd.sync_next < end && n <= FD_TRACK_LEN; fd.sync_next++, n++) {
+        if (t->mark[pos_of(fd.sync_next)]) { fd.sync_found = 1; fd.sync_next++; return; }
+    }
+}
+
 void floppy_ctrl_write(uint8_t v, uint64_t now)
 {
     uint8_t old = fd.ctrl;
@@ -501,27 +619,51 @@ void floppy_ctrl_write(uint8_t v, uint64_t now)
     if (fd.writing && ((fall & (CTRL_WG | CTRL_MOTOR | CTRL_DRIVE0)) || (rise & CTRL_STEP)))
         end_write(now);
 
-    if (rise & CTRL_MOTOR) fd.motor_on_at = now;
+    if ((rise | fall) & CTRL_MOTOR) spin_set(now, (v & CTRL_MOTOR) != 0, 0);
+
+    /* --- timing checks against the drive's limits [WM 3-10 .. 3-12] --- */
+    if ((v ^ old) & CTRL_DIRIN) fd.dir_at = now;
+    if (fd.wg_was_on && ((rise & CTRL_STEP) || (fall & CTRL_DRIVE0)) && now - fd.wg_off_at < FD_ERASE_CYCLES)
+        timing_warn(W_ERASE, now, now - fd.wg_off_at);
+    if ((rise & CTRL_STEP) && (v & CTRL_DRIVE0)) {
+        if (now - fd.dir_at < FD_DIR_SETUP_CYCLES)
+            timing_warn(W_DIR_SETUP, now, now - fd.dir_at);
+    }
+    if ((rise & CTRL_WG) && fd.stepped && now - fd.step_at < FD_SETTLE_CYCLES)
+        timing_warn(W_WG_SETTLE, now, now - fd.step_at);
+    if (fall & CTRL_WG) { fd.wg_off_at = now; fd.wg_was_on = 1; }
 
     if ((rise & CTRL_STEP) && (v & CTRL_DRIVE0)) {
         if (v & CTRL_DIRIN) { if (fd.head < FD_TRACKS - 1) fd.head++; }
         else                { if (fd.head > 0) fd.head--; }
+        fd.stepped = 1;
+        fd.step_at = now;
+        fd.settle_read_warned = 0;
     }
 
     if (rise & CTRL_FREEZE) fd.held = byte_at(slot_of(now));
 
     fd.ctrl = v;
 
+    /* Every write with b0 = 0 (re)arms the sync search; b0 = 1 holds it off. */
+    fd.sync_found = 0;
+    fd.sync_armed = !(v & CTRL_FREEZE);
+    fd.sync_next = slot_of(now) + 1;
+
     if ((rise & CTRL_WG) && spinning() && !fd.write_protect) {
         fd.writing = 1;
-        fd.wr_slot = slot_of(now);
+        fd.wr_origin = now;
+        fd.wr_base = slot_of(now);
+        fd.wr_slot = fd.wr_base;
+        fd.wr_loaded_slot = fd.wr_slot;
         fd.wr_hold = 0x00;
+        fd.wr_mark = 0;
     }
 
     if (fd.log && (v ^ old)) {
         fprintf(stderr, "[fdc] %9.2fms ctrl %02X->%02X%s%s%s%s%s%s%s%s  head %d\n",
                 ms(now), old, v,
-                (v & CTRL_DRIVE0) ? " drv0" : " drv1",
+                (v & CTRL_DRIVE0) ? " drv0" : " desel",
                 (v & CTRL_MOTOR) ? " MOTOR" : "",
                 (v & CTRL_STEP) ? " STEP" : "",
                 (v & CTRL_DIRIN) ? " in" : " out",
@@ -530,13 +672,31 @@ void floppy_ctrl_write(uint8_t v, uint64_t now)
                 (v & CTRL_B2) ? " b2" : "",
                 (v & CTRL_FREEZE) ? " b0" : "",
                 fd.head);
+        /* b0/b2 are internal GA3 controls [WM 3-42]; record exactly where in the
+         * data stream they change, to work out what they do (sync search? mark
+         * write?). */
+        if ((v ^ old) & (CTRL_FREEZE | CTRL_B2)) {
+            uint64_t slot = slot_of(now);
+            fprintf(stderr, "[fdc]            b0/b2 %s%s: track pos %4d, byte under head %02X, "
+                            "next %02X, last written %02X%s\n",
+                    ((v ^ old) & CTRL_FREEZE) ? ((v & CTRL_FREEZE) ? "b0 ON " : "b0 off ") : "",
+                    ((v ^ old) & CTRL_B2) ? ((v & CTRL_B2) ? "b2 ON" : "b2 off") : "",
+                    pos_of(slot), byte_at(slot), byte_at(slot + 1), fd.wr_hold,
+                    fd.writing ? " (writing)" : "");
+        }
     }
 
     if (fall & CTRL_MOTOR) {
-        if (fd.log)
+        if (fd.log) {
+            int k;
             fprintf(stderr, "[fdc] motor off: %lu status reads, %lu data reads, %lu data writes\n",
                     fd.n_status_reads, fd.n_data_reads, fd.n_data_writes);
+            for (k = 0; k < 4; k++)
+                if (fd.warn_count[k])
+                    fprintf(stderr, "[fdc]   TIMING: %lu x %s\n", fd.warn_count[k], warn_name[k]);
+        }
         fd.n_status_reads = fd.n_data_reads = fd.n_data_writes = 0;
+        memset(fd.warn_count, 0, sizeof fd.warn_count);
         floppy_flush();
     }
 }
@@ -550,17 +710,22 @@ uint8_t floppy_status_read(uint64_t now)
 {
     uint8_t st = 0;
     uint64_t slot = slot_of(now);
+    int ready = 0;
     fd.n_status_reads++;
 
-    if (!(fd.ctrl & CTRL_DRIVE0))          /* drive 1: not fitted */
-        return 0x30;
+    if (!(fd.ctrl & CTRL_DRIVE0))          /* deselected: every drive line inactive (high) */
+        return 0x3c;
 
-    st |= 0x40;
-    if (spinning() && now - fd.motor_on_at >= FD_SPINUP_CYCLES) st |= 0x04;  /* READY */
-    if (fd.inserted && !fd.write_protect) st |= 0x08;                        /* writable */
-    if (fd.head != 0) st |= 0x10;                                            /* /TRACK0 */
-    if (!(spinning() && pos_of(slot) < INDEX_BYTES)) st |= 0x20;             /* /INDEX */
-    if (spinning() && slot != fd.last_slot) st |= 0x80;                      /* byte ready */
+    if (spinning()) {
+        ready = spin_level_at(now) >= FD_SPINUP_CYCLES;
+    }
+    update_sync(now);
+    if (!ready) st |= 0x04;                                                   /* /READY */
+    if (!(fd.inserted && fd.write_protect)) st |= 0x08;                       /* /WP */
+    if (fd.head != 0) st |= 0x10;                                             /* /TRACK0 */
+    if (!(spinning() && pos_of(slot) < INDEX_BYTES)) st |= 0x20;              /* /INDEX */
+    if (fd.sync_found) st |= 0x40;                                            /* sync found */
+    if (spinning() && cur_slot(now) != fd.last_slot) st |= 0x80;              /* byte ready */
     return st;
 }
 
@@ -569,8 +734,27 @@ uint8_t floppy_data_read(uint64_t now)
     uint64_t slot = slot_of(now);
     fd.n_data_reads++;
     if (fd.ctrl & CTRL_FREEZE) return fd.held;
-    if (!spinning() || fd.writing) return 0x00;
+    if (fd.writing) {
+        /* the ROM reads fd.drd right after writing each A1/C2: make the byte in
+         * the write register a sync mark, including the slots it already filled */
+        fd_track_t *t = &fd.trk[fd.head];
+        uint64_t sl;
+        write_catch_up(now);
+        fd.wr_mark = 1;
+        for (sl = fd.wr_loaded_slot; sl < fd.wr_slot; sl++) t->mark[pos_of(sl)] = 1;
+        fd.last_slot = cur_slot(now);
+        return 0x00;
+    }
+    if (!spinning()) return 0x00;
     fd.last_slot = slot;
+    if (fd.stepped && now - fd.step_at < FD_SETTLE_CYCLES) {
+        /* head still settling [WM 3-13]: real data isn't valid yet */
+        if (!fd.settle_read_warned) { fd.settle_read_warned = 1; timing_warn(W_READ_SETTLE, now, now - fd.step_at); }
+        if (fd.settle_noise) {
+            uint32_t x = (uint32_t)slot * 2246822519u + 0x9e3779b9u;
+            return (uint8_t)(x >> 24);
+        }
+    }
     return byte_at(slot);
 }
 
@@ -579,5 +763,7 @@ void floppy_data_write(uint8_t v, uint64_t now)
     fd.n_data_writes++;
     if (fd.writing) write_catch_up(now);
     fd.wr_hold = v;
-    fd.last_slot = slot_of(now);
+    fd.wr_mark = 0;
+    fd.wr_loaded_slot = fd.wr_slot;
+    fd.last_slot = cur_slot(now);
 }

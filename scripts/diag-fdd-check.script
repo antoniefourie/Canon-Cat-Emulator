@@ -1,0 +1,51 @@
+# Floppy acceptance test using the Cat ROM's own diagnostics
+# (Canon Cat Workshop Manual, chapter 4; docs/floppy-spec.md section 8).
+#
+# Run with:  make romtest      (needs the real ROMs in ./roms)
+# or:        ./catemu --diag --new-disk diag.edsk --log-fdc \
+#                     --script scripts/diag-fdd-check.script --headless 8000
+#
+# Timings checked against the v2.40 ROM (self diagnosis < 25 s, format ~21 s,
+# one FDD Check pass ~19 s).
+#
+# Pass criteria (read the screenshots):
+#   diag-1-menu.ppm      "Manual Check Menu: Select [1] ... [6]"
+#   diag-2-format.ppm    back at the menu with no beep/error after Format
+#   diag-4-check.ppm     read-only check: "Pass:" >= 3 and NO error lines
+#   diag-7-write.ppm     write-before-read check: "Pass:" >= 2 and NO error lines
+# FDD Check error codes: 1 no disk, 2 seek, 3 write protected, 4 no headers,
+# 5 header CRC, 6 no data field, 7 data CRC, 8 verify, 9 wrong header.
+
+# ---- self diagnosis runs by itself, then shows the Manual Check Menu ----
+25    shot  tests/build/diag-1-menu.ppm
+
+# ---- [5] Format Disk (blank, writable disk from --new-disk) ----
+26    tap   5
+60    shot  tests/build/diag-2-format.ppm
+
+# ---- [6] FDD Check with the defaults: Sequence=Step In, Wr/Rd Mode=RD ----
+62    tap   6
+64    shot  tests/build/diag-3-check-screen.ppm
+65    tap   Space
+140   shot  tests/build/diag-4-check.ppm
+
+# ---- stop: hold UNDO about a second, then RETURN to leave FDD Check ----
+141   down  UNDO
+142.2 up    UNDO
+144   tap   Return
+146   shot  tests/build/diag-5-exit.ppm
+
+# ---- [6] FDD Check again, Wr/Rd Mode = W (write before read) ----
+# LEAP moves the cursor: Sequence -> Retry -> Recalibrate -> Wr/Rd Mode
+148   tap   6
+150   tap   LEAP-RIGHT
+151   tap   LEAP-RIGHT
+152   tap   LEAP-RIGHT
+153   tap   W
+154   shot  tests/build/diag-6-write-screen.ppm
+155   tap   Space
+215   shot  tests/build/diag-7-write.ppm
+216   down  UNDO
+217.2 up    UNDO
+219   tap   Return
+221   quit

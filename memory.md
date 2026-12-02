@@ -1,6 +1,6 @@
 # memory.md: catemu (Canon Cat emulator)
 
-Project memory for picking this work up in a new session or tool. Last updated 2026-12-01.
+Project memory for picking this work up in a new session or tool. Last updated 2026-12-01 (floppy changes from the Workshop Manual).
 
 ## Goal
 
@@ -17,9 +17,13 @@ serving as the reference for comparing traces.
   - 672×344 video, with enable and invert
   - keyboard matrix
   - MC68681 DUART: IRQs, keyboard tick, beeper, RS-232 TX
-  - floppy drive with eDSK and raw `.img` images
-- **All tests pass** (`make test`). Nothing has run against the real Canon ROMs yet, because none
-  were available in the build environment. Running the real ROMs is the next milestone.
+  - floppy drive with eDSK and raw `.img` images, timed to the Workshop Manual
+    (`docs/floppy-spec.md`)
+  - `--script` for timed key presses/screenshots; `make romtest` runs the ROM's
+    floppy diagnostics
+- **All tests pass** (`make test`). The real ROMs are in `roms/` (all three MAME sets). The v2.40
+  ROM boots to the editor, and the ROM's own floppy diagnostics pass (`make romtest`): Format Disk,
+  then FDD Check read-only (4 passes) and write-before-read (2 passes), no errors.
 - **Not done:**
   - watchdog/NMI firing
   - printer
@@ -45,10 +49,16 @@ Build needs SDL2. `make test` also needs `binutils-m68k-linux-gnu` (as/ld/objcop
 
 ## CLI
 
-`-r romdir` (default `roms`), `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
-`--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--headless N`, `--screenshot f.ppm`.
+`-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
+`--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
+`--headless N`, `--screenshot f.ppm`.
 
-Hotkeys: F9 ejects or re-inserts the disk, F11 resets, F12 takes a screenshot.
+`-d` can be given up to 8 times (multi-disk sets). Hotkeys: F9 ejects, or inserts the next `-d`
+disk; F11 resets; F12 takes a screenshot.
+
+catbox bootable disks (`catcpic` payload, e.g. the slideshow) need `--romset 174`: the payload
+only runs on v1.74. On v2.40 the disk loads as a plain document (the Forth source). Verified:
+`--romset 174 -d slideshow.edsk -d slideshow_2.edsk` boots, prompts for disk 2, runs the slides.
 
 ROMs come from MAME's `cat.zip`, unzipped into one folder. All three sets are detected (v2.40,
 v2.40 recompiled, v1.74). A single 256 KB interleaved `cat.bin` also works. The spelling ROM is
@@ -116,16 +126,49 @@ optional.
 - idblock format ID: $3326 (earlier $3325).
 - Real disks image as eDSK via Greaseweazle `ibm-scan`.
 
-### Model (NOT verified against real firmware)
+### Confirmed by the Workshop Manual (docs/floppy-spec.md)
 
-- **Reads:** the disk spins continuously and a decoded, byte-aligned byte passes every 32 µs
-  (159.744 cycles), 6250 bytes per track. Reading fd.drd returns the byte under the head.
+- GA3 is 8-bit on D8-D15, decoded by A1-A4, clocked from CPUCK. No IRQ pin, no DMA: the CPU
+  polls every byte with interrupts masked.
+- GA3 drive pins: outputs DS0, MON, STEP, DIR, SIDE1, WGATE (+WDATA); inputs READY, WRP, TRK00,
+  INDEX (+RDATA). So fd.cont b0/b2 and fd.status b6/b7 are internal to GA3.
+- Index every 200 ± 3 ms, pulse 1-5 ms. READY ~0.5 s after MOTOR ON. DIR setup 10 µs, head settle
+  21 ms, erase 1 ms after WGATE off.
+- The ROM's diagnostics (`--diag`) include Format Disk and FDD Check with error codes 1-9.
+- Side notes: SV-RAM is 8 KB (diag already shows 00002000 with catemu). DRAM is 256 KB + 128 KB
+  optional; catemu has 512 KB. Self-diagnosis flags the SV ROM1/ROM2 checksums because the empty
+  sockets mirror ROM0 (should read empty). Not changed yet.
+
+### From the ROM's own floppy driver (disassembly, v2.40)
+
+- fd.status b2 is **/READY (0 = ready)**; bits 2-5 are the raw active-low drive lines. MAME's
+  "b2 READY" is the name only. ROM aborts seeks/format/transfers when b2 = 1 (0xD5C, 0xE40).
+- fd.status **b6 = sync found**. A write to fd.cont with **b0 = 0 arms the search** (0x86E, 0x8EE);
+  FE/FB must follow within 5 bytes.
+- **160 CPU cycles per byte** (write loops cycle-counted, 0x6C4, 0x6F0), so **6240 bytes/track**.
+- Writes are timed by instruction counts, not polled. GA3's write byte clock starts at WRITE GATE
+  on (first write ~30 cycles later). b7 follows the write clock while writing.
+- **Sync marks**: the ROM reads fd.drd right after writing each A1/C2 (0x6D2, 0x75C, 0x796).
+- Driver code: 0x658-0x9A0 (write track, read header 0x868, read data 0x8EC), sector loop
+  0x1588, seek 0xD04-0xDAE. Interleave the ROM and use `m68k-linux-gnu-objdump -b binary
+  -m m68k:68000` to read it.
+
+### Model (verified by the ROM diagnostics)
+
+- **Reads:** the disk spins continuously; a decoded, byte-aligned byte passes every 160 cycles,
+  6240 bytes per track. Reading fd.drd returns the byte under the head.
 - **Byte-ready flag:** status b7 is set when a new byte has arrived since the last data access.
-- **Writes:** with the write gate on, each fd.dwr write fills the next 32 µs slot. If the CPU is
-  late, the previous byte repeats.
-- **Control bit 0:** freezes the data register.
-- **Control bit 2:** only logged.
-- **Spin-up:** 250 ms before READY. The index pulse lasts about 2 ms.
+- **Sync:** mark[] per byte. b6 sets when a marked byte passes after the search was armed.
+- **Writes:** write slot k = [gate_on + 160k, +160); each takes the write register's value (the
+  previous byte repeats if the CPU is late). Reading fd.drd while writing marks the byte.
+- **Control bit 0 = 1:** freezes the data register (MAME) and holds the sync search off.
+- **Control bit 2:** set at reset, never changes, meaning unknown; only logged.
+- **Spin-up:** spindle model: 500 ms from standstill to READY, ~1 s run-down after motor off
+  (so a quick off/on keeps READY; catbox's slideshow swap loop needs that). A new disk starts
+  from standstill. The index pulse lasts
+  about 2 ms.
+- **Timing checks:** `--log-fdc` warns when the firmware breaks the drive limits above.
+  `--fdc-settle` returns noise for 21 ms after a step.
 - **Timing:** `cat_now()` gives the exact cycle count inside memory callbacks
   (`cat.cycles + m68k_cycles_run()`).
 
@@ -154,8 +197,8 @@ A software CRC suggests the hardware hands the CPU decoded bytes.
 
 ## Next steps
 
-1. Boot the real ROMs. Then run with `-d disk.edsk --log-fdc` (plus `--trace`) and adjust
-   `src/floppy.c` if the firmware's access pattern differs from the model.
+1. Load and save a real Cat document in the editor (catbox `catterm.edsk`) with `--log-fdc`.
+   The editor's disk code is Forth, not the diagnostic driver.
 2. Watchdog/NMI.
 3. Printer to a file.
 4. Serial RX (stdin or TCP) for a two-way Forth console and catbox `sendfile`/catterm.
@@ -167,7 +210,8 @@ A software CRC suggests the hardware hands the CPU decoded bytes.
 - MAME `src/mame/canon/cat.cpp` (Milanovic and Gevaryahu)
 - catbox, https://github.com/classilla/catbox: eDSK tools, example disks, ROM word list
 - oldvcr blog, "Pretty pictures, bootable floppy disks, and the first Canon Cat demo?" (July 2024)
-- canoncat.net: Cat Workshop Manual (the 144 MB PDF hasn't been read yet; it may document GA3)
+- Canon Cat Workshop Manual (RaskinDoc062, 185 pages): read for the floppy, see
+  docs/floppy-spec.md for page references
 - Musashi, https://github.com/kstenerud/Musashi
 
 ## Forth access (from the MAME notes)
