@@ -61,7 +61,9 @@ scripts/        --script files; diag-fdd-check.script is the floppy acceptance t
 roms/           the three MAME ROM sets
 ```
 
-Build needs SDL2. `make test` also needs `binutils-m68k-linux-gnu` (as/ld/objcopy). The Makefile
+Build needs SDL2. `make test` also needs 68000 cross binutils (as/ld/objcopy): `binutils-m68k-linux-gnu`
+on Linux, `brew install m68k-elf-binutils` on macOS. The Makefile picks the prefix automatically
+(`M68K_PREFIX` overrides it). The Makefile
 uses `-fno-common` (in CPPFLAGS) to stop a macOS arm64 ld warning about `__DATA,__common`.
 
 ## Workflow

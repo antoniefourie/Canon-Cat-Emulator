@@ -13,6 +13,10 @@ Jonathan Gevaryahu, which is the best public documentation of the machine.
 make
 ```
 
+`make test` also needs 68000 cross binutils to assemble its test ROMs:
+`sudo apt install binutils-m68k-linux-gnu` on Linux, or
+`brew install m68k-elf-binutils` on macOS. The Makefile finds either one.
+
 The Makefile builds with `-fno-common`, which stops a harmless macOS arm64
 linker warning about `__DATA,__common` alignment.
 
@@ -253,7 +257,8 @@ interrupt is what makes the firmware scan the keyboard.
 
 ## Testing
 
-`make test` needs `binutils-m68k-linux-gnu`. It assembles two tiny test ROMs.
+`make test` needs 68000 cross binutils (`binutils-m68k-linux-gnu` on Linux,
+`m68k-elf-binutils` on macOS). It assembles two tiny test ROMs.
 
 The machine tests check:
 - boot from the reset vectors

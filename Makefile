@@ -1,6 +1,7 @@
 # Canon Cat emulator
 #   make            build ./catemu (needs SDL2: apt install libsdl2-dev / brew install sdl2)
-#   make test       build and run the synthetic test ROM (needs m68k binutils)
+#   make test       build and run the synthetic test ROMs (needs 68000 binutils:
+#                   binutils-m68k-linux-gnu on Linux, m68k-elf-binutils on macOS)
 #   make romtest    floppy acceptance test with the real ROMs in ./roms (see scripts/)
 #   make clean
 
@@ -38,9 +39,13 @@ $(MUSASHI)/%.o: $(MUSASHI)/%.c $(MUSASHI)/m68kops.h src/m68kconf_cat.h
 	$(CC) $(CFLAGS) -w $(CPPFLAGS) -c $< -o $@
 
 # ---- synthetic test ROM (not Canon firmware; just exercises the hardware model) ----
-M68K_AS ?= m68k-linux-gnu-as
-M68K_LD ?= m68k-linux-gnu-ld
-M68K_OBJCOPY ?= m68k-linux-gnu-objcopy
+# 68000 cross binutils for the test ROMs: m68k-linux-gnu-* on Linux
+# (apt install binutils-m68k-linux-gnu) or m68k-elf-* on macOS
+# (brew install m68k-elf-binutils). Override with M68K_PREFIX=...
+M68K_PREFIX ?= $(if $(shell command -v m68k-linux-gnu-as 2>/dev/null),m68k-linux-gnu-,m68k-elf-)
+M68K_AS ?= $(M68K_PREFIX)as
+M68K_LD ?= $(M68K_PREFIX)ld
+M68K_OBJCOPY ?= $(M68K_PREFIX)objcopy
 
 tests/build/cat.bin: tests/testrom.s
 	mkdir -p tests/build
