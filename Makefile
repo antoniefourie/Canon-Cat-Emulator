@@ -77,7 +77,8 @@ romtest: catemu
 	rm -f tests/build/diag.edsk tests/build/diag.nv
 	./catemu --diag -n tests/build/diag.nv --new-disk tests/build/diag.edsk --log-fdc \
 		--script scripts/diag-fdd-check.script --headless 12000 2> tests/build/diag-fdc.log
-	@echo "Check tests/build/diag-*.ppm and tests/build/diag-fdc.log (TIMING lines = model problems)"
+	@echo "Diagnostics: check tests/build/diag-*.ppm (Pass: counts, no Error: lines)"
+	sh tests/editor-save-load.sh 240 174
 
 clean:
 	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h

@@ -1,0 +1,12 @@
+# Editor load test, part 2 (run by tests/editor-save-load.sh via make romtest).
+# Fresh Cat (new SVRAM file) with the saved disk in the drive: the Cat loads
+# the document at power-on. Append a second sentence and press DISK again,
+# which saves over the existing document.
+25    shot  tests/build/editor-3-loaded.ppm
+26    tap   Space
+26.3  type  Loaded and saved again.
+32    down  USE-FRONT
+32.1  tap   l
+32.4  up    USE-FRONT
+70    shot  tests/build/editor-4-resaved.ppm
+71    quit

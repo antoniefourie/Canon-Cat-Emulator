@@ -39,8 +39,9 @@
  * Drive timing [WM 3-9 .. 3-13]: 300 rpm (index every 200 +/- 3 ms, pulse
  * 1-5 ms), READY ~0.5 s after MOTOR ON, DIR setup >= 10 us before STEP, 21 ms
  * head settle after STEP, 1 ms erase after WRITE GATE off. With --log-fdc,
- * violations of these limits are reported (they suggest the emulated timing
- * is wrong, since the real firmware honours them).
+ * violations of these limits are reported as hints for debugging. The ROM's
+ * diagnostic driver never breaks them; the editor's Forth disk code breaks
+ * some routinely while working fine, so a warning is not an error.
  *
  * ---------------------------------------------------------------------------
  * Model of the data register (NOT publicly documented; deliberately

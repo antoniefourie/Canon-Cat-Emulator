@@ -136,13 +136,16 @@ unknown. With `--log-fdc`, every change of control bits 0 and 2 is logged with
 the track position and the bytes around it.
 
 `--log-fdc` also reports any access that breaks the drive's timing limits
-(direction set less than 10 µs before a step, write gate within 21 ms of a
-step, a step within 1 ms of the write gate turning off, reads while the
-head settles). The real firmware respects these limits, so a TIMING line
-means the emulated timing is off. The ROM's diagnostics produce none.
+from the Workshop Manual (direction set less than 10 µs before a step, write
+gate within 21 ms of a step, a step within 1 ms of the write gate turning off,
+reads while the head settles). A TIMING line is a hint, not an error: it's
+worth a look when a disk operation fails. The ROM's diagnostic driver never
+triggers one, but the editor's own disk code (Forth) normally triggers a few
+of each kind while saving and loading correctly, so the real firmware doesn't
+keep to every datasheet minimum.
 
-`make romtest` runs the ROM's own floppy diagnostics with a script; see
-[`scripts/README.md`](scripts/README.md).
+`make romtest` runs the ROM's own floppy diagnostics and an editor
+save-and-load test with scripts; see [`scripts/README.md`](scripts/README.md).
 
 ## Keys
 
@@ -182,7 +185,8 @@ tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
 tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
 disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
 docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
-scripts/         --script files; diag-fdd-check.script drives make romtest
+scripts/         --script files used by make romtest
+tests/editor-save-load.sh  editor save-and-load test (make romtest)
 roms/            the three MAME ROM sets
 ```
 
@@ -217,9 +221,18 @@ The floppy tests use a real Cat disk image and check:
 - save-and-reload round trips
 - a 68000 polling loop reading a sector at full CPU speed
 
-`make romtest` boots the real v2.40 ROM with the diagnostic switch set and
-runs its own Format Disk and FDD Check (read-only, then write-before-read)
-from a script. Screenshots and the `--log-fdc` trace go to `tests/build/`.
+`make romtest` uses the real ROMs:
+- **Diagnostics (v2.40):** boots with the diagnostic switch set and runs the
+  ROM's own Format Disk and FDD Check (read-only, then write-before-read).
+  Check the screenshots for `Pass:` counts and no `Error:` lines.
+- **Editor save and load (v2.40 and v1.74), checked automatically:** on a
+  fresh Cat with a blank disk, type a sentence and press DISK (the Cat
+  formats the disk and saves). Then start another fresh Cat with that
+  disk: the document loads at power-on, a second sentence is added and
+  DISK saves over the document. The test passes when both sentences are
+  on the disk, in a row.
+
+Screenshots and the `--log-fdc` traces go to `tests/build/`.
 
 Debugging aids:
 - `--trace N` disassembles the first N instructions.
@@ -243,6 +256,8 @@ Done:
   FDD Check diagnostics
 - catbox's bootable disks on the v1.74 ROM: the two-disk slideshow and the
   Raskin picture disk
+- saving and loading documents in the editor (USE FRONT + L), on v2.40 and
+  v1.74
 - `--script` for scripted runs; `make romtest`
 
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
@@ -256,17 +271,11 @@ the decision in [`memory.md`](memory.md) and
 
 Next, in order of usefulness:
 
-1. **Load and save real Cat documents.** The diagnostics pass and the
-   catbox boot disks run on v1.74; next, type a document, save it to a
-   blank disk (`--new-disk`), restart and load it back, on both v2.40
-   and v1.74.
-   The editor's disk code is Forth, not the diagnostic driver, so watch
-   `--log-fdc` for TIMING lines.
+1. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
+   two-way Forth console. catbox's `sendfile` and `disks/catterm.edsk`
+   need this.
 2. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
    never fires.
 3. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
    write to a file.
-4. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
-   two-way Forth console. catbox's `sendfile` and `disks/catterm.edsk`
-   need this.
-5. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
+4. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).

@@ -1,6 +1,6 @@
 # memory.md: catemu (Canon Cat emulator)
 
-Project memory for picking this work up in a new session or tool. Last updated 2026-12-10.
+Project memory for picking this work up in a new session or tool. Last updated 2026-12-10 (editor save/load test).
 
 ## Goal
 
@@ -26,6 +26,9 @@ serving as the reference for comparing traces.
 - **All tests pass** (`make test`). The real ROMs are in `roms/` (all three MAME sets). The v2.40
   ROM boots to the editor, and the ROM's own floppy diagnostics pass (`make romtest`): Format Disk,
   then FDD Check read-only (4 passes) and write-before-read (2 passes), no errors.
+- **Editor save and load works** on v2.40 and v1.74 (checked by `make romtest`,
+  `tests/editor-save-load.sh`): DISK (USE FRONT + L) on a blank disk formats it and saves; a fresh
+  Cat with the disk loads the document at power-on; DISK saves over it.
 - **Not done:**
   - watchdog/NMI firing
   - printer
@@ -184,7 +187,10 @@ optional.
 - **Spin-up:** spindle model: 500 ms from standstill to READY, ~1 s run-down after motor off
   (so a quick off/on keeps READY; catbox's slideshow swap loop needs that). A new disk starts
   from standstill. The index pulse lasts about 2 ms.
-- **Timing checks:** `--log-fdc` warns when the firmware breaks the drive limits above.
+- **Timing checks:** `--log-fdc` warns when the firmware breaks the drive limits above. Hints
+  only: the diagnostics never trigger them, but the editor's Forth disk code triggers a few of
+  each kind (DIR+STEP in one write, STEP 0.1 ms after WGATE off, reads 6-9 ms after a step) while
+  saving and loading correctly.
   `--fdc-settle` returns noise for 21 ms after a step.
 - **Timing:** `cat_now()` gives the exact cycle count inside memory callbacks
   (`cat.cycles + m68k_cycles_run()`).
@@ -242,12 +248,10 @@ or an fx68k trace comparison shows a divergence nothing else explains.
 
 ## Next steps
 
-1. Save a typed document to a blank disk (`--new-disk`), restart and load it back, on v2.40 and
-   v1.74, with `--log-fdc`. The editor's disk code is Forth, not the diagnostic driver. (The
-   catbox disks are boot disks, not plain documents.)
+1. Serial RX (stdin or TCP) for a two-way Forth console, catbox `sendfile` and `disks/catterm.edsk`.
 2. Watchdog/NMI.
 3. Printer to a file.
-4. Serial RX (stdin or TCP) for a two-way Forth console, catbox `sendfile` and `disks/catterm.edsk`.
+4. Quick fixes: empty SV ROM1/ROM2 sockets should read empty; `--ram 256|384|512`.
 5. Modem/DTMF.
 6. Later: a MiSTer core (fx68k CPU, same memory map).
 

@@ -1,0 +1,10 @@
+# Editor save test, part 1 (run by tests/editor-save-load.sh via make romtest).
+# Fresh Cat, blank disk: type a sentence and press DISK (USE FRONT + L).
+# The Cat formats the blank disk itself, then saves.
+20    type  Saved by catemu.
+24    down  USE-FRONT
+24.1  tap   l
+24.4  up    USE-FRONT
+26    shot  tests/build/editor-1-saving.ppm
+70    shot  tests/build/editor-2-saved.ppm
+71    quit

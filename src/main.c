@@ -200,10 +200,12 @@ static int load_script(const char *path)
                     fprintf(stderr, "script %s:%d: can't type '%c'\n", path, lineno, *c);
                     fclose(f); return -1;
                 }
+                /* Shift goes down a frame before the key and up a frame after it:
+                 * the Cat ignores a shift that arrives in the same scan as the key */
                 if (shift) script_add(fr, EV_DOWN, SDL_SCANCODE_LSHIFT, NULL);
-                script_add(fr, EV_DOWN, sc, NULL);
-                script_add(fr + TAP_HOLD_FRAMES, EV_UP, sc, NULL);
-                if (shift) script_add(fr + TAP_HOLD_FRAMES, EV_UP, SDL_SCANCODE_LSHIFT, NULL);
+                script_add(fr + 1, EV_DOWN, sc, NULL);
+                script_add(fr + 1 + TAP_HOLD_FRAMES, EV_UP, sc, NULL);
+                if (shift) script_add(fr + 2 + TAP_HOLD_FRAMES, EV_UP, SDL_SCANCODE_LSHIFT, NULL);
             }
         } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);

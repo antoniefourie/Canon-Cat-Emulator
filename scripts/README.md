@@ -20,8 +20,18 @@ Cat names `LEAP-LEFT`, `LEAP-RIGHT`, `USE-FRONT`, `UNDO`, `ERASE`, `PAGE`.
 
 ## Scripts
 
+All three run with `make romtest` (they need the real ROMs in `roms/`).
+
 - `diag-fdd-check.script`: the floppy acceptance test from
-  `docs/floppy-spec.md` section 8: self diagnosis, Format Disk, FDD Check.
-  Run it with `make romtest` (needs the real ROMs in `roms/`). The timings are
-  estimates from the Workshop Manual and still need checking against the real
-  ROMs.
+  `docs/floppy-spec.md` section 8: self diagnosis, Format Disk, then FDD
+  Check (read-only and write-before-read). Timed for the v2.40 ROM.
+- `editor-save.script` and `editor-load.script`: the editor save-and-load
+  test, driven by `tests/editor-save-load.sh` on v2.40 and v1.74. The first
+  types a sentence on a fresh Cat with a blank disk and presses DISK
+  (USE FRONT + L). The second starts a fresh Cat with that disk (the
+  document loads at power-on), adds a sentence and presses DISK again. The
+  shell script then checks the disk image for the text.
+
+`type` sends Shift a frame before each capital letter: the Cat ignores a
+Shift that arrives in the same keyboard scan as the key. Leading spaces in
+`type` text are dropped; use `tap Space`.
