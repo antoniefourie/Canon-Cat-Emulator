@@ -10,7 +10,7 @@ SDL_CFLAGS := $(shell sdl2-config --cflags)
 SDL_LIBS   := $(shell sdl2-config --libs)
 
 MUSASHI = third_party/musashi
-CPPFLAGS += -Isrc -I$(MUSASHI) -DMUSASHI_CNF='"m68kconf_cat.h"'
+CPPFLAGS += -fno-common -Isrc -I$(MUSASHI) -DMUSASHI_CNF='"m68kconf_cat.h"'
 WARN = -Wall -Wextra
 
 SRC = src/main.c src/cat.c src/duart.c src/floppy.c
