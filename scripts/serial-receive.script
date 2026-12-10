@@ -1,0 +1,9 @@
+# Serial receive test (tests/serial-romtest.sh): with the port set up by
+# serial-setup.script, text sent to the Cat's RS-232 port goes into the
+# document. Then DISK saves it, so the test can find it on the disk.
+22   send Received over RS-232 by catemu.
+30   shot tests/build/serial-received.ppm
+31   down USE-FRONT
+31.1 tap  l
+31.4 up   USE-FRONT
+70   quit

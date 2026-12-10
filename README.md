@@ -43,7 +43,7 @@ The `disks/` folder has real Cat disks to try, all from
 | Image | What it does |
 |---|---|
 | `disks/raskin.edsk` | shows a picture of Jef Raskin, then (after a key) his Wikipedia article as a read-only Cat document |
-| `disks/catterm.edsk` | catterm, a simple serial terminal; it starts, but needs serial input, which catemu doesn't emulate yet |
+| `disks/catterm.edsk` | catterm, a simple serial terminal (see "Serial port" below) |
 | `disks/slideshow.edsk` + `disks/slideshow_2.edsk` | a picture slideshow: boots from the first disk, shows pictures from the second |
 
 ```sh
@@ -147,6 +147,58 @@ keep to every datasheet minimum.
 `make romtest` runs the ROM's own floppy diagnostics and an editor
 save-and-load test with scripts; see [`scripts/README.md`](scripts/README.md).
 
+## Serial port
+
+The Cat's rear RS-232 port (DUART channel A) can be connected to your
+computer in three ways:
+
+```sh
+./catemu --serial pty          # a pseudo-terminal; catemu prints its path,
+                               #   e.g. /dev/ttys005
+./catemu --serial tcp:2323     # listen on 127.0.0.1:2323 (nc localhost 2323)
+./catemu --serial stdin        # this terminal, or a file piped in
+```
+
+With `pty`, use the printed path like a real serial port, for example
+`screen /dev/ttys005 9600`, or catbox's
+`sendfile /dev/ttys005 9600 file.txt 1,10`. Without `--serial`, what the Cat
+sends is printed and nothing comes in.
+
+**Set the Cat up first.** Out of the box the Cat treats its serial port as
+an "Alternate Printer" and ignores incoming text. In SETUP (USE FRONT + `[`;
+the screens stay up while USE FRONT is held), go to the Serial Port
+Connection screen and set Connected to = SEND Command, Communications mode =
+Full-duplex, Line terminator = CR/LF. Or let a script do it once for your
+settings file:
+
+```sh
+./catemu --script scripts/serial-setup.script --headless 2000
+./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2000
+```
+
+Then text sent to the Cat goes into the document at the cursor, and
+catterm (`disks/catterm.edsk`, v1.74) works as a terminal in both directions.
+
+How it is emulated:
+- **Real line timing.** Each byte takes the character time at the baud rate,
+  data bits, parity and stop bits the Cat set in the DUART. The Cat's "9600"
+  is really about 9455 baud, because its DUART clock is 3.6305 MHz instead of
+  the standard 3.6864 MHz. The DUART has its real 3-byte receive FIFO plus
+  shift register, with an overrun flag, and a paced transmitter.
+- **The cable.** An attached host asserts CTS and DSR. The Cat turns on the
+  DUART's hardware CTS flow control and won't send without CTS, so with
+  `tcp:` and no client connected it holds its output.
+- **Flow control.** XOFF/XON from the Cat pause and resume sending
+  (`--no-xonxoff` turns this off).
+- **Options.** `--serial-delay MS` adds a pause after every byte, like
+  sendfile's `1,10`. `--serial-wait S` holds input until the Cat has run S
+  seconds, because the ROM ignores what arrives while it boots (useful for
+  piping a file in).
+
+catbox says a real Cat drops characters unless sendfile pauses 10 ms after
+each one. In catemu, 6 KB sent with no pause arrived intact, so this
+difference is still unexplained.
+
 ## Keys
 
 | Cat key | PC / Mac key |
@@ -169,7 +221,7 @@ save-and-load test with scripts; see [`scripts/README.md`](scripts/README.md).
 5. Press Ctrl+Shift+Space, then Return. You get the `ok` prompt.
 
 `re` returns to the editor. Anything Forth sends to the serial port
-(`semit`) is printed to your terminal.
+(`semit`) goes to the `--serial` connection, or is printed to your terminal.
 
 ## Layout
 
@@ -177,6 +229,7 @@ save-and-load test with scripts; see [`scripts/README.md`](scripts/README.md).
 src/cat.c        memory map, gate arrays, keyboard, video, scheduler
 src/duart.c      MC68681 DUART: IRQs, IP2 keyboard tick, timer/beeper, serial
 src/floppy.c     drive mechanics, GA3 floppy registers, MFM tracks, eDSK/.img
+src/serial.c     host side of the RS-232 port: pty, TCP, stdin; line pacing
 src/main.c       SDL front end: window, keyboard map, audio, CLI
 src/m68kconf_cat.h  Musashi configuration (68000 only, trace hook)
 third_party/musashi  Karl Stenerud's 68000 core (MIT licence)
@@ -187,6 +240,8 @@ disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
 docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
 scripts/         --script files used by make romtest
 tests/editor-save-load.sh  editor save-and-load test (make romtest)
+tests/serialtest.c         DUART serial and line-pacing tests (make test)
+tests/serial-romtest.sh    serial port test with the real ROMs (make romtest)
 roms/            the three MAME ROM sets
 ```
 
@@ -208,6 +263,12 @@ The machine tests check:
 - the interrupt rate (~152/s)
 - the beeper frequency (~1 kHz)
 - a scripted run (`--script`)
+
+The serial tests check:
+- the baud rate and character time (8N1 at the Cat's "9600" = 1.06 ms)
+- the receive FIFO, shift register and overrun flag
+- transmitter timing (TxRDY, TxEMT) and CTS flow control
+- the host-side pacing, `--serial-delay` and XON/XOFF
 
 The floppy tests use a real Cat disk image and check:
 - spin-up and READY (500 ms from standstill, restarted by inserting a disk,
@@ -231,6 +292,10 @@ The floppy tests use a real Cat disk image and check:
   disk: the document loads at power-on, a second sentence is added and
   DISK saves over the document. The test passes when both sentences are
   on the disk, in a row.
+- **Serial port, checked automatically:** on v2.40, set the port up in
+  SETUP, send a sentence over RS-232 and save; the sentence must be on the
+  disk. On v1.74, catterm must send what's typed on the Cat out of the
+  serial port.
 
 Screenshots and the `--log-fdc` traces go to `tests/build/`.
 
@@ -251,7 +316,8 @@ Done:
 - keyboard
 - DUART interrupts
 - beeper
-- RS-232 output
+- RS-232 port in both directions (pty, TCP or stdin), with real line
+  timing and CTS/XON-XOFF flow control; catbox's `sendfile` and catterm work
 - floppy drive with eDSK/.img images, passing the ROM's own format and
   FDD Check diagnostics
 - catbox's bootable disks on the v1.74 ROM: the two-disk slideshow and the
@@ -271,11 +337,10 @@ the decision in [`memory.md`](memory.md) and
 
 Next, in order of usefulness:
 
-1. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
-   two-way Forth console. catbox's `sendfile` and `disks/catterm.edsk`
-   need this.
-2. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
+1. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
    never fires.
-3. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
+2. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
    write to a file.
+3. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
+   a `--ram 256|384|512` option to match real machines.
 4. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).

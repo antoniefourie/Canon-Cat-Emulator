@@ -22,6 +22,18 @@
  *                           violations to stderr
  *         --fdc-settle      return noise from the data register for 21 ms
  *                           after a head step, like the real drive
+ *         --serial MODE     connect the rear RS-232 port (DUART channel A):
+ *                             pty       a pseudo-terminal (path printed), for
+ *                                       screen, minicom or catbox sendfile
+ *                             tcp:PORT  listen on 127.0.0.1:PORT (nc, telnet)
+ *                             stdin     this terminal, or a file piped in
+ *                           Without it, what the Cat sends is printed.
+ *         --serial-delay MS pause after every byte sent to the Cat
+ *                           (sendfile's 1,10 is --serial-delay 10)
+ *         --serial-wait S   hold serial input until the Cat has run S seconds
+ *                           (for piping a file in: the ROM ignores what
+ *                           arrives while it boots)
+ *         --no-xonxoff      don't pause sending when the Cat sends XOFF
  *         --script FILE     timed key presses/actions, e.g. to drive the ROM's
  *                           diagnostic menus (see scripts/README.md)
  *         --headless N      run N frames with no window, then exit
@@ -37,8 +49,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL.h>
+#include <signal.h>
 #include "cat.h"
 #include "floppy.h"
+#include "serial.h"
+
+/* Ctrl+C in a headless run: stop cleanly so the disk and SVRAM are saved */
+static volatile sig_atomic_t quit_requested;
+static void on_sigint(int sig) { (void)sig; quit_requested = 1; }
 
 #define AUDIO_RATE   44100
 #define SAMPLES_PER_FRAME (AUDIO_RATE / CAT_FPS)
@@ -106,13 +124,16 @@ static void handle_key(SDL_Scancode sc, int down)
  *                                 "Left Alt", "6") or a Cat name: LEAP-LEFT,
  *                                 LEAP-RIGHT, USE-FRONT, UNDO, ERASE, PAGE
  *   type TEXT                     tap each character of TEXT (rest of line)
+ *   send TEXT                     send TEXT to the Cat's RS-232 port; \r, \n,
+ *                                 \t and \\ are escapes
+ *   sendfile FILE                 send a file's bytes to the RS-232 port
  *   shot FILE                     write a PPM screenshot
  *   eject                         remove the disk
  *   insert [FILE]                 insert FILE (default: the next -d disk)
  *   quit                          stop (flushes the disk and SVRAM)
  * Lines starting with # are comments. Times are from power-on.
  */
-enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT };
+enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT, EV_SEND, EV_SENDFILE };
 typedef struct { long frame; int kind; SDL_Scancode sc; char arg[256]; } script_ev_t;
 
 static script_ev_t *script;
@@ -207,7 +228,9 @@ static int load_script(const char *path)
                 script_add(fr + 1 + TAP_HOLD_FRAMES, EV_UP, sc, NULL);
                 if (shift) script_add(fr + 2 + TAP_HOLD_FRAMES, EV_UP, SDL_SCANCODE_LSHIFT, NULL);
             }
-        } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
+        } else if (!strcmp(cmd, "send"))   script_add(fr, EV_SEND, SDL_SCANCODE_UNKNOWN, arg);
+        else if (!strcmp(cmd, "sendfile")) script_add(fr, EV_SENDFILE, SDL_SCANCODE_UNKNOWN, arg);
+        else if (!strcmp(cmd, "shot"))     script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
         else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
@@ -263,6 +286,28 @@ static int script_step(long frame, int wp, uint32_t *pixels)
             break;
         }
         case EV_QUIT:   return 1;
+        case EV_SEND: {
+            uint8_t buf[256];
+            size_t n = 0;
+            const char *c;
+            for (c = e->arg; *c && n < sizeof buf; c++) {
+                if (*c == '\\' && c[1]) {
+                    c++;
+                    buf[n++] = (uint8_t)(*c == 'r' ? '\r' : *c == 'n' ? '\n' : *c == 't' ? '\t' : *c);
+                } else buf[n++] = (uint8_t)*c;
+            }
+            serial_queue(buf, n);
+            break;
+        }
+        case EV_SENDFILE: {
+            FILE *f = fopen(e->arg, "rb");
+            uint8_t buf[4096];
+            size_t n;
+            if (!f) { fprintf(stderr, "script: can't open %s\n", e->arg); break; }
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) serial_queue(buf, n);
+            fclose(f);
+            break;
+        }
         }
     }
     return 0;
@@ -310,7 +355,8 @@ static void usage(void)
     fprintf(stderr,
         "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
-        "              [--fdc-settle] [--script file] [--trace N] [--log-io]\n"
+        "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
+        "              [--serial-wait S] [--no-xonxoff] [--script file] [--trace N] [--log-io]\n"
         "              [--headless N] [--screenshot file.ppm]\n");
 }
 
@@ -319,6 +365,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *scriptfile = NULL;
+    const char *serialspec = NULL;
     long frame = 0;
     int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
@@ -349,6 +396,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--wp")) wp = 1;
         else if (!strcmp(a, "--log-fdc")) fd.log = 1;
         else if (!strcmp(a, "--fdc-settle")) fd.settle_noise = 1;
+        else if (!strcmp(a, "--serial") && more) serialspec = argv[++i];
+        else if (!strcmp(a, "--serial-delay") && more) serial_set_delay_ms(atof(argv[++i]));
+        else if (!strcmp(a, "--serial-wait") && more) serial_set_wait_s(atof(argv[++i]));
+        else if (!strcmp(a, "--no-xonxoff")) serial_set_xonxoff(0);
         else if (!strcmp(a, "--script") && more) scriptfile = argv[++i];
         else if (!strcmp(a, "--headless") && more) headless = atoi(argv[++i]);
         else if (!strcmp(a, "--screenshot") && more) shot = argv[++i];
@@ -364,6 +415,8 @@ int main(int argc, char **argv)
     if (cat_load_svram(nvram) == 0) printf("SVRAM: restored from %s\n", nvram);
     if (diag) cat.dipsw &= 0x7fff;
     if (scriptfile && load_script(scriptfile) != 0) return 1;
+    if (serialspec && serial_open(serialspec) != 0) return 1;
+    fflush(stdout);
     if (n_disks) {
         if (floppy_insert(disks[0], wp) != 0) return 1;
     }
@@ -372,8 +425,11 @@ int main(int argc, char **argv)
     /* ---- headless: for testing and debugging ---- */
     if (headless > 0) {
         int f;
-        for (f = 0; f < headless; f++) {
+        signal(SIGINT, on_sigint);
+        signal(SIGTERM, on_sigint);
+        for (f = 0; f < headless && !quit_requested; f++) {
             if (script_step(frame, wp, pixels)) break;
+            serial_poll();
             run_frame(NULL);
             frame++;
         }
@@ -381,6 +437,7 @@ int main(int argc, char **argv)
         if (shot && write_ppm(shot, pixels) == 0) printf("wrote %s\n", shot);
         floppy_flush();
         cat_save_svram(nvram);
+        serial_close();
         return 0;
     }
 
@@ -436,6 +493,7 @@ int main(int argc, char **argv)
             }
 
             if (script_step(frame, wp, pixels)) running = 0;
+            serial_poll();
             run_frame(audio);
             frame++;
             if (dev && SDL_GetQueuedAudioSize(dev) < sizeof audio * 6)
@@ -458,6 +516,7 @@ int main(int argc, char **argv)
 
         floppy_flush();
         cat_save_svram(nvram);
+        serial_close();
         if (dev) SDL_CloseAudioDevice(dev);
         SDL_DestroyTexture(tex);
         SDL_DestroyRenderer(ren);

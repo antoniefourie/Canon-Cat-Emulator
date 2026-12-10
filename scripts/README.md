@@ -12,7 +12,10 @@ Lines starting with `#` are comments.
 | `tap` | key | press, then release 80 ms later |
 | `type` | text | tap each character (US layout, 160 ms apart; capitals use Shift) |
 | `shot` | file | write a PPM screenshot |
-| `eject` / `insert` | | remove / re-insert the `-d` disk |
+| `send` | text | send text to the Cat's RS-232 port (escapes: `\r` `\n` `\t` `\\`) |
+| `sendfile` | file | send a file's bytes to the RS-232 port |
+| `eject` | | remove the disk |
+| `insert` | [file] | insert a file, or the next `-d` disk |
 | `quit` | | stop (the disk and SVRAM are saved) |
 
 Keys are SDL key names (`Space`, `Return`, `Left Alt`, `6`, `F1`, ...) or the
@@ -20,7 +23,7 @@ Cat names `LEAP-LEFT`, `LEAP-RIGHT`, `USE-FRONT`, `UNDO`, `ERASE`, `PAGE`.
 
 ## Scripts
 
-All three run with `make romtest` (they need the real ROMs in `roms/`).
+These run with `make romtest` (they need the real ROMs in `roms/`).
 
 - `diag-fdd-check.script`: the floppy acceptance test from
   `docs/floppy-spec.md` section 8: self diagnosis, Format Disk, then FDD
@@ -31,6 +34,14 @@ All three run with `make romtest` (they need the real ROMs in `roms/`).
   (USE FRONT + L). The second starts a fresh Cat with that disk (the
   document loads at power-on), adds a sentence and presses DISK again. The
   shell script then checks the disk image for the text.
+- `serial-setup.script`: sets the Cat's serial port up in SETUP (SEND
+  Command, Full-duplex, CR/LF) and saves it in the settings file. Also useful
+  on its own: `./catemu --script scripts/serial-setup.script --headless 2000`
+  configures your `cat.nv` once.
+- `serial-receive.script` and `catterm-serial.script`: the serial port test,
+  driven by `tests/serial-romtest.sh`. On v2.40, text sent over RS-232 must
+  land in the document (checked on disk after DISK). On v1.74, catterm must
+  send typed text out of the serial port.
 
 `type` sends Shift a frame before each capital letter: the Cat ignores a
 Shift that arrives in the same keyboard scan as the key. Leading spaces in

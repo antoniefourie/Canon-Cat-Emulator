@@ -13,7 +13,7 @@ MUSASHI = third_party/musashi
 CPPFLAGS += -fno-common -Isrc -I$(MUSASHI) -DMUSASHI_CNF='"m68kconf_cat.h"'
 WARN = -Wall -Wextra
 
-SRC = src/main.c src/cat.c src/duart.c src/floppy.c
+SRC = src/main.c src/cat.c src/duart.c src/floppy.c src/serial.c
 MUSASHI_SRC = $(MUSASHI)/m68kcpu.c $(MUSASHI)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
 
 OBJ = $(SRC:.c=.o)
@@ -24,7 +24,7 @@ all: catemu
 catemu: $(OBJ) $(MUSASHI_OBJ)
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
 
-src/%.o: src/%.c src/cat.h src/duart.h src/floppy.h src/m68kconf_cat.h $(MUSASHI)/m68kops.h
+src/%.o: src/%.c src/cat.h src/duart.h src/floppy.h src/serial.h src/m68kconf_cat.h $(MUSASHI)/m68kops.h
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) $(SDL_CFLAGS) -c $< -o $@
 
 # Musashi: generate the opcode tables, then compile (quietly - it's third-party code)
@@ -48,7 +48,11 @@ tests/build/cat.bin: tests/testrom.s
 	$(M68K_LD) -Ttext=0 -o tests/build/testrom.elf tests/build/testrom.o
 	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/testrom.elf $@
 
-tests/build/selftest: tests/selftest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
+tests/build/selftest: tests/selftest.c src/cat.o src/duart.o src/floppy.o src/serial.o $(MUSASHI_OBJ)
+	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+
+tests/build/serialtest: tests/serialtest.c src/duart.o src/serial.o
+	mkdir -p tests/build
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
 
 tests/build/fdrom/cat.bin: tests/fdtest.s
@@ -57,11 +61,12 @@ tests/build/fdrom/cat.bin: tests/fdtest.s
 	$(M68K_LD) -Ttext=0 -o tests/build/fdrom/fdtest.elf tests/build/fdrom/fdtest.o
 	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/fdrom/fdtest.elf $@
 
-tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
+tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o src/serial.o $(MUSASHI_OBJ)
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
 
-test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest
+test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest tests/build/serialtest
 	./tests/build/selftest
+	./tests/build/serialtest
 	cp tests/disks/catterm.edsk tests/build/catterm.edsk
 	./tests/build/fdtest tests/build/catterm.edsk tests/build/fdrom
 	./catemu -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
@@ -79,6 +84,7 @@ romtest: catemu
 		--script scripts/diag-fdd-check.script --headless 12000 2> tests/build/diag-fdc.log
 	@echo "Diagnostics: check tests/build/diag-*.ppm (Pass: counts, no Error: lines)"
 	sh tests/editor-save-load.sh 240 174
+	sh tests/serial-romtest.sh
 
 clean:
 	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h

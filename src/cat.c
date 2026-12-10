@@ -24,6 +24,7 @@
 #include "cat.h"
 #include "m68k.h"
 #include "floppy.h"
+#include "serial.h"
 
 cat_t cat;
 
@@ -180,8 +181,7 @@ static void duart_tx(int channel, uint8_t byte)
 {
     if (channel == 0) {
         /* rear RS-232 port: Forth's "semit" ends up here */
-        putchar(byte);
-        fflush(stdout);
+        serial_tx(byte);
     } else if (cat.log_io) {
         fprintf(stderr, "[modem tx] %02X\n", byte);
     }
@@ -433,6 +433,7 @@ void cat_run(int cycles)
         cycles -= used;
 
         duart_advance(&cat.duart, used);
+        serial_tick(&cat.duart, cat.cycles);    /* host bytes onto the RS-232 line */
 
         while (cat.cycles >= cat.next_ktobf) {
             cat.next_ktobf += CAT_KTOBF_CYCLES;

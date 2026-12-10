@@ -1,0 +1,6 @@
+# catterm test (tests/serial-romtest.sh, v1.74 ROM): catterm shows what
+# arrives on the serial port and sends what's typed on the Cat.
+25   send Hello from the host.\r\n
+30   type catterm sends this
+36   shot tests/build/catterm.ppm
+37   quit

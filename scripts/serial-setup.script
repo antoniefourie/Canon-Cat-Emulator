@@ -1,0 +1,28 @@
+# Configure the Cat's rear RS-232 port for serial communication and save the
+# setting in SVRAM: Connected to = SEND Command, Communications mode =
+# Full-duplex, Line terminator = CR/LF (9600 8N1 is already the default).
+# By default the port is an "Alternate Printer" and incoming text is ignored.
+#
+# Run it once on your own settings file, e.g.:
+#   ./catemu --script scripts/serial-setup.script --headless 2000
+#   ./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2000
+#
+# SETUP is USE FRONT + [ ; the setup screens stay up while USE FRONT is held.
+# SPACE moves between lines, LEAP changes a value, releasing USE FRONT saves.
+20   down USE-FRONT
+20.2 tap  [
+21   tap  [
+22   tap  [
+23   tap  [
+# screen 4, "Serial Port Connection": Connected to -> SEND Command
+24   tap  LEAP-RIGHT
+# Communications mode: Cat-to-Cat -> Full-duplex
+25   tap  Space
+26   tap  LEAP-RIGHT
+# skip Answerback; Line terminator: CR -> CR/LF
+27   tap  Space
+27.5 tap  Space
+28   tap  LEAP-RIGHT
+29   shot tests/build/serial-setup.ppm
+30   up   USE-FRONT
+34   quit
