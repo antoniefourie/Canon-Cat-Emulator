@@ -13,6 +13,9 @@ Jonathan Gevaryahu, which is the best public documentation of the machine.
 make
 ```
 
+The Makefile builds with `-fno-common`, which stops a harmless macOS arm64
+linker warning about `__DATA,__common` alignment.
+
 ## ROMs
 
 Put the Cat ROM files in the `roms/` folder (this repo already has the
@@ -33,6 +36,22 @@ three MAME sets there). Either:
 
 ## Disks
 
+The `disks/` folder has real Cat disks to try, all from
+[catbox](https://github.com/classilla/catbox) (BSD licence). They are all
+**bootable disks and need the v1.74 ROM** (see below):
+
+| Image | What it does |
+|---|---|
+| `disks/raskin.edsk` | shows a picture of Jef Raskin, then (after a key) his Wikipedia article as a read-only Cat document |
+| `disks/catterm.edsk` | catterm, a simple serial terminal; it starts, but needs serial input, which catemu doesn't emulate yet |
+| `disks/slideshow.edsk` + `disks/slideshow_2.edsk` | a picture slideshow: boots from the first disk, shows pictures from the second |
+
+```sh
+./catemu --romset 174 --wp -d disks/raskin.edsk
+```
+
+Use `--wp` with them so the Cat can't write to the originals.
+
 ```sh
 ./catemu -d mydisk.edsk          # insert an existing Cat disk image
 ./catemu --new-disk work.edsk    # create a blank, unformatted disk (format it on the Cat)
@@ -44,18 +63,20 @@ three MAME sets there). Either:
 
 ### Bootable demo disks (catbox)
 
-The [catbox](https://github.com/classilla/catbox) example disks with a boot
-payload (the slideshow, and any disk made with `catcpic`) **only work with the
-v1.74 ROM**. On v2.40 the payload doesn't run and the Cat just shows the disk's
-document (for the slideshow, its Forth source). Use `--romset 174`:
+Disks made with catbox's `catcpic` tool, which includes all three in
+`disks/`, carry a boot program that **only runs on the v1.74 ROM**. On v2.40
+it doesn't run, and the Cat just shows the disk's document (for the
+slideshow, its Forth source). Use `--romset 174`. The slideshow needs both
+disks:
 
 ```sh
-./catemu --romset 174 --wp -d slideshow.edsk -d slideshow_2.edsk
+./catemu --romset 174 --wp -d disks/slideshow.edsk -d disks/slideshow_2.edsk
 ```
 
 When the Mac with the blinking question mark appears, press **F9** to eject
-the first disk, then **F9** again to insert the second. UNDO ends the slideshow.
-`--wp` keeps the downloaded images from being modified.
+the first disk, then **F9** again to insert the second. The demo waits as
+long as you like for the swap. UNDO ends the slideshow. `--wp` keeps the
+images from being modified.
 
 Supported formats:
 
@@ -69,9 +90,8 @@ Changes are written back to the image when the Cat switches the drive
 motor off, on eject (**F9**; pressing it again inserts the next `-d` disk)
 and on exit.
 
-You can get real Cat disks from
-[catbox](https://github.com/classilla/catbox) (`examples/*/*.edsk`) or by
-imaging your own with a Greaseweazle.
+More disks are in catbox (`examples/*/*.edsk`), or you can image your own
+with a Greaseweazle.
 
 ### How the drive is emulated (and what's still a guess)
 
@@ -90,8 +110,13 @@ What the Workshop Manual confirms:
   gate) and four drive inputs (READY, write protect, track 0, index). So
   control bits 0 and 2 and status bits 6 and 7 are internal to GA3.
 - The disk spins at 300 rpm (an index pulse every 200 ms) and READY comes
-  about 0.5 s after the motor starts. Inserting a disk while the motor runs
-  restarts that wait.
+  about 0.5 s after the motor starts from standstill.
+
+catemu models the spindle speed, not just a timer: the disk takes 0.5 s to
+reach speed and about 1 s to run down after the motor stops (the run-down
+time is an estimate). So switching the motor off and straight back on keeps
+READY, which the slideshow's disk-swap loop depends on. A newly inserted
+disk starts from standstill.
 
 What the ROM's own floppy driver shows (disassembly addresses are in the spec):
 - Status bits 2–5 are the raw **active-low** drive lines: b2 is **/READY**
@@ -155,6 +180,10 @@ third_party/musashi  Karl Stenerud's 68000 core (MIT licence)
 tests/testrom.s  synthetic test ROM (not Canon code) + tests/selftest.c
 tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
 tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
+disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
+docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
+scripts/         --script files; diag-fdd-check.script drives make romtest
+roms/            the three MAME ROM sets
 ```
 
 How a frame runs: `main.c` runs the CPU one audio sample at a time
@@ -177,14 +206,20 @@ The machine tests check:
 - a scripted run (`--script`)
 
 The floppy tests use a real Cat disk image and check:
-- spin-up and READY (500 ms, restarted by inserting a disk, dropped when
-  deselected)
+- spin-up and READY (500 ms from standstill, restarted by inserting a disk,
+  dropped when deselected, kept through a quick motor off/on)
+- sync detection (status bit 6) and sync marks written by reading the data
+  register
 - the timing-limit warnings and `--fdc-settle`
 - index pulses (5 per second)
 - seeking
 - reading, writing and formatting through the registers
 - save-and-reload round trips
 - a 68000 polling loop reading a sector at full CPU speed
+
+`make romtest` boots the real v2.40 ROM with the diagnostic switch set and
+runs its own Format Disk and FDD Check (read-only, then write-before-read)
+from a script. Screenshots and the `--log-fdc` trace go to `tests/build/`.
 
 Debugging aids:
 - `--trace N` disassembles the first N instructions.
@@ -206,14 +241,19 @@ Done:
 - RS-232 output
 - floppy drive with eDSK/.img images, passing the ROM's own format and
   FDD Check diagnostics
+- catbox's bootable disks on the v1.74 ROM: the two-disk slideshow and the
+  Raskin picture disk
+- `--script` for scripted runs; `make romtest`
 
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
 empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
 
 Next, in order of usefulness:
 
-1. **Load and save real Cat documents.** The diagnostics pass; next, load
-   a catbox disk (`-d catterm.edsk`) in the editor and save one back.
+1. **Load and save real Cat documents.** The diagnostics pass and the
+   catbox boot disks run on v1.74; next, type a document, save it to a
+   blank disk (`--new-disk`), restart and load it back, on both v2.40
+   and v1.74.
    The editor's disk code is Forth, not the diagnostic driver, so watch
    `--log-fdc` for TIMING lines.
 2. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
@@ -221,5 +261,6 @@ Next, in order of usefulness:
 3. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
    write to a file.
 4. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
-   two-way Forth console (catbox's `sendfile` and catterm expect this).
+   two-way Forth console. catbox's `sendfile` and `disks/catterm.edsk`
+   need this.
 5. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
