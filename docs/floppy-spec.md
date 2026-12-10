@@ -333,6 +333,22 @@ All done (2026-12-01), covered by `make test` and `make romtest`:
   A standard PC drive can stand in only if it gives **true READY on pin 34** instead of
   DISKCHG. Community reports from the Canon Cat group say the same.
 
+### CPU timing and wait states (decision, 2026-12-10)
+
+The ROM's cycle-counted write loops (§0, item 4) are also evidence about the CPU bus: they hit
+exactly 160 cycles per byte only if every access is a standard 4-cycle 68000 bus cycle. Those loops
+read from DRAM, use a CRC table and write to GA3, so the real Cat must run the CPU **without wait
+states** on DRAM, ROM and GA3. Video fetches must use the bus cycles the 68000 leaves idle.
+
+- **catemu:** zero wait states (matches the hardware) and Musashi's per-instruction timing (an
+  access may land up to ~20 cycles early or late within an instruction; nothing on the Cat is that
+  sensitive). No bus-cycle-accurate core is planned.
+- **MiSTer:** fx68k is exact to the bus cycle by design. Give it zero-wait-state DRAM, ROM and GA3
+  accesses and keep video DMA in the idle bus slots. Compare against catemu at instruction level,
+  not cycle level.
+- **Revisit** only if real-hardware behaviour or an fx68k trace shows a timing divergence nothing
+  else explains.
+
 ---
 
 ## 11. Other findings in the manual (not floppy, worth checking)

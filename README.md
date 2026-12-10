@@ -248,6 +248,12 @@ Done:
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
 empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
 
+CPU timing: catemu uses zero memory wait states with Musashi's per-instruction
+timing, on purpose. The ROM's cycle-counted floppy loops show the real Cat has
+no wait states, and the MiSTer core will get bus-cycle timing from fx68k. See
+the decision in [`memory.md`](memory.md) and
+[`docs/floppy-spec.md`](docs/floppy-spec.md) §10.
+
 Next, in order of usefulness:
 
 1. **Load and save real Cat documents.** The diagnostics pass and the

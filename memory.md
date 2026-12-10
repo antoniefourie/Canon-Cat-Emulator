@@ -203,6 +203,34 @@ optional.
 The ROM word list includes `crc`, `rsector`, `wsector`, `rheader`, `?index` and `<step>`.
 A software CRC suggests the hardware hands the CPU decoded bytes.
 
+## Decisions
+
+### No memory wait states; keep Musashi (2026-12-10)
+
+**Decision:** catemu keeps zero wait states and Musashi's per-instruction timing. No
+bus-cycle-accurate CPU core for now.
+
+**Why:**
+- The real Cat almost certainly has no CPU wait states. The ROM's floppy write loops
+  (0x658, 0x6C4, 0x6F0, 0x7B4) add up to exactly 160 cycles per byte, the disk's byte clock, only
+  if every bus access takes the standard 4 cycles. The loops read data from DRAM (`move.b (a1)+`),
+  look up a CRC table and write to GA3. With any wait states they would fall behind the disk and
+  formatting would fail on real hardware. So video DMA must use the bus cycles the 68000 leaves
+  idle (as on the Macintosh), and "no wait states" is the hardware behaviour, not an
+  approximation.
+- What remains is Musashi's per-instruction granularity: an access inside an instruction can
+  appear up to ~20 cycles early or late. Nothing on the Cat is that sensitive (a floppy byte is
+  160 cycles, the keyboard tick 32,768). All ROM diagnostics, boot disks and the slideshow pass
+  with no timing warnings.
+- The MiSTer core gets bus-cycle accuracy for free from fx68k. Rebuilding it in catemu (e.g.
+  swapping to Moira) would be a lot of work, slower, and add bugs.
+
+**For the MiSTer work:** compare catemu and fx68k traces at instruction level (registers and
+memory accesses per instruction), not by cycle.
+
+**Revisit if:** software works on a real Cat but misbehaves in catemu in a timing-related way,
+or an fx68k trace comparison shows a divergence nothing else explains.
+
 ## Lessons and gotchas
 
 - **Musashi overshoot:** Musashi overshoots the requested slice. Carry the overshoot forward
