@@ -241,6 +241,9 @@ catbox says a real Cat drops characters unless sendfile pauses 10 ms after
 each one. In catemu, 6 KB sent with no pause arrived intact, so this
 difference is still unexplained.
 
+The signals, what the ROM does, and notes for the MiSTer core are in
+[`docs/serial-spec.md`](docs/serial-spec.md).
+
 ## Printer
 
 The Cat's parallel (Centronics) port can drive an emulated printer that
