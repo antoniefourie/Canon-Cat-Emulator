@@ -39,6 +39,8 @@
  *         --printer-cps N   printer speed in characters per second
  *                           (default: a fast buffered printer, ~20000)
  *         --log-printer     log the bytes sent to the printer to stderr
+ *         --log-video       log the video gate array writes, the timing they
+ *                           give, and video on/off with the beam position
  *         --script FILE     timed key presses/actions, e.g. to drive the ROM's
  *                           diagnostic menus (see scripts/README.md)
  *         --headless N      run N frames with no window, then exit
@@ -64,6 +66,7 @@
 static volatile sig_atomic_t quit_requested;
 static void on_sigint(int sig) { (void)sig; quit_requested = 1; }
 #include "printer.h"
+#include "video.h"
 
 #define AUDIO_RATE   44100
 #define SAMPLES_PER_FRAME (AUDIO_RATE / CAT_FPS)
@@ -340,7 +343,7 @@ static int write_ppm(const char *path, const uint32_t *px)
     return 0;
 }
 
-/* Run one 20 ms frame, sampling the beeper once per audio sample. */
+/* Run one video frame (1/60 s), sampling the beeper once per audio sample. */
 static void run_frame(int16_t *audio)
 {
     static double cyc_frac = 0;
@@ -368,7 +371,7 @@ static void usage(void)
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
         "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
         "              [--serial-wait S] [--no-xonxoff] [--printer file] [--printer-cps N]\n"
-        "              [--log-printer] [--script file] [--trace N] [--log-io]\n"
+        "              [--log-printer] [--log-video] [--script file] [--trace N] [--log-io]\n"
         "              [--headless N] [--screenshot file.ppm]\n");
 }
 
@@ -426,6 +429,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--printer") && more) printfile = argv[++i];
         else if (!strcmp(a, "--printer-cps") && more) printer_cps = atoi(argv[++i]);
         else if (!strcmp(a, "--log-printer")) prn.log = 1;
+        else if (!strcmp(a, "--log-video")) ga1.log = 1;
         else if (!strcmp(a, "--script") && more) scriptfile = argv[++i];
         else if (!strcmp(a, "--headless") && more) headless = atoi(argv[++i]);
         else if (!strcmp(a, "--screenshot") && more) shot = argv[++i];
@@ -543,7 +547,7 @@ int main(int argc, char **argv)
             SDL_RenderCopy(ren, tex, NULL, NULL);
             SDL_RenderPresent(ren);
 
-            /* pace to 50 Hz */
+            /* pace to the Cat's 60 Hz */
             next += freq / CAT_FPS;
             {
                 Uint64 now = SDL_GetPerformanceCounter();

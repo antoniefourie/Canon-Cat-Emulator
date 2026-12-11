@@ -4,8 +4,8 @@
 # By default the port is an "Alternate Printer" and incoming text is ignored.
 #
 # Run it once on your own settings file, e.g.:
-#   ./catemu --script scripts/serial-setup.script --headless 2000
-#   ./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2000
+#   ./catemu --script scripts/serial-setup.script --headless 2400
+#   ./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2400
 #
 # SETUP is USE FRONT + [ ; the setup screens stay up while USE FRONT is held.
 # SPACE moves between lines, LEAP changes a value, releasing USE FRONT saves.

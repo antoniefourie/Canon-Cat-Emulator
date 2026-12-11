@@ -37,7 +37,7 @@ These run with `make romtest` (they need the real ROMs in `roms/`).
   shell script then checks the disk image for the text.
 - `serial-setup.script`: sets the Cat's serial port up in SETUP (SEND
   Command, Full-duplex, CR/LF) and saves it in the settings file. Also useful
-  on its own: `./catemu --script scripts/serial-setup.script --headless 2000`
+  on its own: `./catemu --script scripts/serial-setup.script --headless 2400`
   configures your `cat.nv` once.
 - `serial-receive.script` and `catterm-serial.script`: the serial port test,
   driven by `tests/serial-romtest.sh`. On v2.40, text sent over RS-232 must

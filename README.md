@@ -176,8 +176,8 @@ Full-duplex, Line terminator = CR/LF. Or let a script do it once for your
 settings file:
 
 ```sh
-./catemu --script scripts/serial-setup.script --headless 2000
-./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2000
+./catemu --script scripts/serial-setup.script --headless 2400
+./catemu --romset 174 -n cat174.nv --script scripts/serial-setup.script --headless 2400
 ```
 
 Then text sent to the Cat goes into the document at the cursor, and
@@ -196,7 +196,7 @@ You need two terminal windows: one runs catemu, the other sends the file.
    cc -O2 -o sendfile sendfile.c      # add -std=gnu17 if the compiler complains
    ```
 2. **Set the Cat's serial port up** once per settings file (see above):
-   `./catemu --script scripts/serial-setup.script --headless 2000`.
+   `./catemu --script scripts/serial-setup.script --headless 2400`.
 3. **Use CR/LF line endings.** Mac and Linux text files end lines with LF
    only, and the Cat runs such lines together. Convert first:
    ```sh
@@ -310,12 +310,14 @@ src/duart.c      MC68681 DUART: IRQs, IP2 keyboard tick, timer/beeper, serial
 src/floppy.c     drive mechanics, GA3 floppy registers, MFM tracks, eDSK/.img
 src/serial.c     host side of the RS-232 port: pty, TCP, stdin; line pacing
 src/printer.c    Centronics port (BUSY, /ACK flip-flop) and a printer that writes to a file
+src/video.c      video gate array (GA1) timing registers, decoded timing, beam position
 src/main.c       SDL front end: window, keyboard map, audio, CLI
 src/m68kconf_cat.h  Musashi configuration (68000 only, trace hook)
 third_party/musashi  Karl Stenerud's 68000 core (MIT licence)
 tests/testrom.s  synthetic test ROM (not Canon code) + tests/selftest.c
 tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
 tests/prtest.c   printer port tests (BUSY/ACK handshake, DUART IP1/IP4)
+tests/videotest.c  video timing register tests (decoding, timing, beam position)
 tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
 disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
 docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
@@ -326,7 +328,10 @@ tests/serial-romtest.sh    serial port test with the real ROMs (make romtest)
 roms/            the three MAME ROM sets
 ```
 
-How a frame runs: `main.c` runs the CPU one audio sample at a time
+How a frame runs: a catemu frame is one Cat video frame, 1/60 s or 83200
+CPU cycles (400 lines of 104 eight-dot characters at 19.968 MHz; see
+[`docs/video-spec.md`](docs/video-spec.md)). `--headless N` counts these
+frames. `main.c` runs the CPU one audio sample at a time
 (~113 cycles) so the beeper can be sampled. `cat_run()` advances the DUART
 timer and fires the gate-array "KTOBF" tick every 32768 CPU cycles
 (6.5536 ms). Each tick toggles DUART IP2, and the resulting level-1
@@ -394,6 +399,9 @@ Debugging aids:
 - `--script FILE` replays timed key presses, screenshots, eject/insert
   (see [`scripts/README.md`](scripts/README.md)).
 - `--log-io` reports I/O the emulator doesn't handle yet.
+- `--log-video` logs the video gate array programming, the timing it gives
+  (24.000 kHz, 60.000 Hz) and video on/off with the beam position, for
+  comparing with the MiSTer core.
 - `--headless N --screenshot f.ppm` runs without a window.
 
 ## Status and next steps
@@ -417,6 +425,8 @@ Done:
 - `--script` for scripted runs; `make romtest`
 - parallel printer: captures print jobs to a file, with the real BUSY/ACK
   handshake (all three ROM sets)
+- video timing: the gate array registers are decoded and match the Workshop
+  Manual's timing chart; catemu runs at the Cat's real 60 Hz
 
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
 empty spelling-ROM sockets mirror ROM0 instead of reading as empty.

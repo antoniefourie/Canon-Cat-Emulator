@@ -17,7 +17,8 @@
 
 #define CAT_SCREEN_W    672
 #define CAT_SCREEN_H    344
-#define CAT_FPS         50
+#define CAT_FPS         60      /* the CRT: 400 lines x 104 chars x 8 dots at 19.968 MHz
+                                   = 83200 CPU cycles a frame (docs/video-spec.md) */
 
 #define CAT_ROM_SIZE    0x40000   /* 256 KB system ROM (4x 27C512) */
 #define CAT_SVRAM_SIZE  0x4000    /* 16 KB battery-backed SRAM */

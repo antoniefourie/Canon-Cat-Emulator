@@ -8,7 +8,8 @@
  *   040000-043FFF  SVRAM, 16 KB battery-backed (mirrored)
  *   200000-27FFFF  SVROM spelling dictionary (odd bytes = svrom0)
  *   400000-47FFFF  DRAM; the 672x344 framebuffer starts at 400000
- *   600000-67FFFF  gate array 1 video timing regs (write-only, address-encoded)
+ *   600000-67FFFF  gate array 1 video timing regs (write-only, address-encoded;
+ *                  see video.h and docs/video-spec.md)
  *   800000-80001F  gate array 3: floppy, keyboard, printer, battery
  *                  (800004 pr.data: Centronics data + /STROBE, see printer.h)
  *   810000-81001F  MC68681 DUART (odd bytes)
@@ -27,6 +28,7 @@
 #include "floppy.h"
 #include "serial.h"
 #include "printer.h"
+#include "video.h"
 
 cat_t cat;
 
@@ -279,6 +281,7 @@ static void io_write16(uint32_t a, uint16_t v)
         if (v & 0x08) cat.wdt_counter = 0;
         cat.video_enable = (v >> 2) & 1;
         cat.video_invert = (uint8_t)(1 - ((v >> 4) & 1));
+        video_opr_changed(cat.video_enable, cat.video_invert, cat_now());
         break;
     default:
         if (cat.log_io) fprintf(stderr, "[io] write %06X = %04X\n", a, v);
@@ -316,6 +319,7 @@ static void wr16(uint32_t a, uint16_t v)
         cat.dram[(a & 0x7ffff) + 1] = (uint8_t)v;
         break;
     case 3: /* GA1 video timing: register + data are encoded in the address */
+        ga1_write(a, cat_now());
         break;
     case 4: io_write16(a, v); break;
     default: break;
@@ -343,6 +347,9 @@ static void wr8(uint32_t a, uint8_t v)
         return;
     case 2:
         cat.dram[a & 0x7ffff] = v;
+        return;
+    case 3:         /* GA1: the ROM programs it with byte writes; data bus ignored */
+        ga1_write(a & ~1u, cat_now());
         return;
     case 4:
         if (is_duart(a)) {
@@ -408,6 +415,7 @@ void cat_reset(void)
     floppy_ctrl_write(0, cat.cycles);
     cat.video_enable = 1;
     cat.video_invert = 0;
+    ga1_reset();                /* the ROM reprograms GA1 straight after reset */
     cat.pr_cont = 0;
     cat.keyboard_line = 0;
     duart_reset(&cat.duart);
