@@ -241,6 +241,39 @@ catbox says a real Cat drops characters unless sendfile pauses 10 ms after
 each one. In catemu, 6 KB sent with no pause arrived intact, so this
 difference is still unexplained.
 
+## Printer
+
+The Cat's parallel (Centronics) port can drive an emulated printer that
+writes everything it receives to a file:
+
+```sh
+./catemu --printer out.prn                   # capture the print job
+./catemu --printer out.prn --printer-cps 120 # as slow as a period dot-matrix printer
+./catemu --printer - --log-printer           # bytes to stdout, with a timed log on stderr
+```
+
+To print: highlight the text (LEAP to its start, then tap both LEAP keys
+together) and press **USE FRONT + J** (PRINT). With only the cursor
+highlighted the Cat prints nothing. **F8** puts the printer offline and back
+online; the Cat waits while it is offline and carries on afterwards.
+
+The Cat formats the page itself, so what lands in the file depends on the
+printer type in SETUP (**USE FRONT + [**, three times to reach *Main Printer
+Setup*, SPACE to *Printer type*, LEAP to change it, all with USE FRONT held):
+
+- **Cat180** (the default with a fresh SVRAM): Canon printer codes.
+- **Common Printer**: Epson ESC/P, the easiest to read back.
+  `python3 scripts/escp2txt.py out.prn` turns it into plain text.
+
+With *Connected to: Serial port* the job goes to the RS-232 port instead,
+which goes to the `--serial` connection (or your terminal).
+
+How it works: a write to 800004 latches the byte and strobes it. The printer
+raises BUSY (DUART IP4, inverted), and when it's done pulses /ACK, which
+toggles a flip-flop on DUART IP1. That interrupt makes the ROM send the next
+byte. Details and the ROM evidence are in
+[`docs/printer-spec.md`](docs/printer-spec.md).
+
 ## Keys
 
 | Cat key | PC / Mac key |
@@ -252,6 +285,7 @@ difference is still unexplained.
 | DOCUMENT/PAGE | Page Up / Page Down |
 | SHIFT LOCK | Caps Lock |
 | international shift keys | F1 / F2 |
+| *emulator:* printer offline / online | F8 |
 | *emulator:* eject / insert next disk | F9 |
 | *emulator:* reset / screenshot | F11 / F12 |
 
@@ -272,11 +306,13 @@ src/cat.c        memory map, gate arrays, keyboard, video, scheduler
 src/duart.c      MC68681 DUART: IRQs, IP2 keyboard tick, timer/beeper, serial
 src/floppy.c     drive mechanics, GA3 floppy registers, MFM tracks, eDSK/.img
 src/serial.c     host side of the RS-232 port: pty, TCP, stdin; line pacing
+src/printer.c    Centronics port (BUSY, /ACK flip-flop) and a printer that writes to a file
 src/main.c       SDL front end: window, keyboard map, audio, CLI
 src/m68kconf_cat.h  Musashi configuration (68000 only, trace hook)
 third_party/musashi  Karl Stenerud's 68000 core (MIT licence)
 tests/testrom.s  synthetic test ROM (not Canon code) + tests/selftest.c
 tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
+tests/prtest.c   printer port tests (BUSY/ACK handshake, DUART IP1/IP4)
 tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
 disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
 docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
@@ -335,12 +371,20 @@ The floppy tests use a real Cat disk image and check:
   disk: the document loads at power-on, a second sentence is added and
   DISK saves over the document. The test passes when both sentences are
   on the disk, in a row.
+- **Printer, checked automatically (v2.40):** a highlighted line printed with
+  the default Cat180 type (the printer goes offline for 1.5 s halfway), then
+  again with Common Printer chosen in SETUP. Both captures must hold the text.
 - **Serial port, checked automatically:** on v2.40, set the port up in
   SETUP, send a sentence over RS-232 and save; the sentence must be on the
   disk. On v1.74, catterm must send what's typed on the Cat out of the
   serial port.
 
 Screenshots and the `--log-fdc` traces go to `tests/build/`.
+
+The printer tests check the BUSY and /ACK handshake through the 800004
+register: the IP1 toggle and its DUART interrupt, lost strobes,
+offline/online, and the output file. `make romtest` also prints from the real
+ROM (Cat180, and Common Printer chosen in SETUP) and checks the captured text.
 
 Debugging aids:
 - `--trace N` disassembles the first N instructions.
@@ -368,6 +412,8 @@ Done:
 - saving and loading documents in the editor (USE FRONT + L), on v2.40 and
   v1.74
 - `--script` for scripted runs; `make romtest`
+- parallel printer: captures print jobs to a file, with the real BUSY/ACK
+  handshake (all three ROM sets)
 
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
 empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
@@ -382,8 +428,6 @@ Next, in order of usefulness:
 
 1. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
    never fires.
-2. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
-   write to a file.
-3. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
+2. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
    a `--ram 256|384|512` option to match real machines.
-4. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
+3. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).

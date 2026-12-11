@@ -34,6 +34,11 @@
  *                           (for piping a file in: the ROM ignores what
  *                           arrives while it boots)
  *         --no-xonxoff      don't pause sending when the Cat sends XOFF
+ *         --printer FILE    attach a parallel printer that writes every byte
+ *                           it receives to FILE ("-" = stdout)
+ *         --printer-cps N   printer speed in characters per second
+ *                           (default: a fast buffered printer, ~20000)
+ *         --log-printer     log the bytes sent to the printer to stderr
  *         --script FILE     timed key presses/actions, e.g. to drive the ROM's
  *                           diagnostic menus (see scripts/README.md)
  *         --headless N      run N frames with no window, then exit
@@ -43,6 +48,7 @@
  *          Ctrl or Cmd       = USE FRONT    Backspace = ERASE   \ = UNDO
  *          Page Up/Down      = DOCUMENT/PAGE  Caps Lock = SHIFT LOCK
  *          F1 / F2 = international left/right shift keys
+ *          F8 = printer online/offline
  *          F9 = eject / insert the next -d disk   F11 = reset   F12 = screenshot
  */
 #include <stdio.h>
@@ -57,6 +63,7 @@
 /* Ctrl+C in a headless run: stop cleanly so the disk and SVRAM are saved */
 static volatile sig_atomic_t quit_requested;
 static void on_sigint(int sig) { (void)sig; quit_requested = 1; }
+#include "printer.h"
 
 #define AUDIO_RATE   44100
 #define SAMPLES_PER_FRAME (AUDIO_RATE / CAT_FPS)
@@ -130,10 +137,11 @@ static void handle_key(SDL_Scancode sc, int down)
  *   shot FILE                     write a PPM screenshot
  *   eject                         remove the disk
  *   insert [FILE]                 insert FILE (default: the next -d disk)
+ *   printer on|off                put the printer online / offline
  *   quit                          stop (flushes the disk and SVRAM)
  * Lines starting with # are comments. Times are from power-on.
  */
-enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT, EV_SEND, EV_SENDFILE };
+enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT, EV_SEND, EV_SENDFILE, EV_PRINTER };
 typedef struct { long frame; int kind; SDL_Scancode sc; char arg[256]; } script_ev_t;
 
 static script_ev_t *script;
@@ -233,6 +241,8 @@ static int load_script(const char *path)
         else if (!strcmp(cmd, "shot"))     script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
         else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, arg);
+        else if (!strcmp(cmd, "printer") && (!strcmp(arg, "on") || !strcmp(arg, "off")))
+            script_add(fr, EV_PRINTER, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
         else {
             fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
@@ -285,6 +295,7 @@ static int script_step(long frame, int wp, uint32_t *pixels)
             else insert_next_disk(wp);
             break;
         }
+        case EV_PRINTER: printer_set_online(!strcmp(e->arg, "on")); break;
         case EV_QUIT:   return 1;
         case EV_SEND: {
             uint8_t buf[256];
@@ -356,8 +367,18 @@ static void usage(void)
         "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
         "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
-        "              [--serial-wait S] [--no-xonxoff] [--script file] [--trace N] [--log-io]\n"
+        "              [--serial-wait S] [--no-xonxoff] [--printer file] [--printer-cps N]\n"
+        "              [--log-printer] [--script file] [--trace N] [--log-io]\n"
         "              [--headless N] [--screenshot file.ppm]\n");
+}
+
+static void printer_report(void)
+{
+    if (!prn.out) return;
+    fprintf(stderr, "printer: %llu bytes received", (unsigned long long)prn.bytes);
+    if (prn.lost) fprintf(stderr, ", %llu lost (strobed while busy)", (unsigned long long)prn.lost);
+    fprintf(stderr, "\n");
+    printer_close();
 }
 
 /* --------------------------------------------------------------- main --- */
@@ -366,6 +387,8 @@ int main(int argc, char **argv)
 {
     const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *scriptfile = NULL;
     const char *serialspec = NULL;
+    const char *printfile = NULL;
+    int printer_cps = 0;
     long frame = 0;
     int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
@@ -400,6 +423,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--serial-delay") && more) serial_set_delay_ms(atof(argv[++i]));
         else if (!strcmp(a, "--serial-wait") && more) serial_set_wait_s(atof(argv[++i]));
         else if (!strcmp(a, "--no-xonxoff")) serial_set_xonxoff(0);
+        else if (!strcmp(a, "--printer") && more) printfile = argv[++i];
+        else if (!strcmp(a, "--printer-cps") && more) printer_cps = atoi(argv[++i]);
+        else if (!strcmp(a, "--log-printer")) prn.log = 1;
         else if (!strcmp(a, "--script") && more) scriptfile = argv[++i];
         else if (!strcmp(a, "--headless") && more) headless = atoi(argv[++i]);
         else if (!strcmp(a, "--screenshot") && more) shot = argv[++i];
@@ -420,6 +446,10 @@ int main(int argc, char **argv)
     if (n_disks) {
         if (floppy_insert(disks[0], wp) != 0) return 1;
     }
+    if (printfile) {
+        if (printer_open(printfile, printer_cps) != 0) return 1;
+        fprintf(stderr, "printer: parallel port -> %s\n", printfile);
+    }
     cat_reset();
 
     /* ---- headless: for testing and debugging ---- */
@@ -438,6 +468,7 @@ int main(int argc, char **argv)
         floppy_flush();
         cat_save_svram(nvram);
         serial_close();
+        printer_report();
         return 0;
     }
 
@@ -478,6 +509,13 @@ int main(int argc, char **argv)
                     int down = e.type == SDL_KEYDOWN;
                     if (e.key.repeat) continue;   /* the Cat does its own repeat */
                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F11) { cat_reset(); continue; }
+                    if (down && e.key.keysym.scancode == SDL_SCANCODE_F8) {
+                        if (prn.out) {
+                            printer_set_online(!prn.online);
+                            printf("printer: %s\n", prn.online ? "online" : "offline");
+                        }
+                        continue;
+                    }
                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F9) {
                         if (fd.inserted) floppy_eject();
                         else insert_next_disk(wp);
@@ -517,6 +555,7 @@ int main(int argc, char **argv)
         floppy_flush();
         cat_save_svram(nvram);
         serial_close();
+        printer_report();
         if (dev) SDL_CloseAudioDevice(dev);
         SDL_DestroyTexture(tex);
         SDL_DestroyRenderer(ren);

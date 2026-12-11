@@ -16,6 +16,7 @@ Lines starting with `#` are comments.
 | `sendfile` | file | send a file's bytes to the RS-232 port |
 | `eject` | | remove the disk |
 | `insert` | [file] | insert a file, or the next `-d` disk |
+| `printer` | `on` / `off` | put the `--printer` printer online / offline |
 | `quit` | | stop (the disk and SVRAM are saved) |
 
 Keys are SDL key names (`Space`, `Return`, `Left Alt`, `6`, `F1`, ...) or the
@@ -42,6 +43,14 @@ These run with `make romtest` (they need the real ROMs in `roms/`).
   driven by `tests/serial-romtest.sh`. On v2.40, text sent over RS-232 must
   land in the document (checked on disk after DISK). On v1.74, catterm must
   send typed text out of the serial port.
+- `print-test.script`: prints a highlighted line to the parallel printer
+  (default Cat180 type) at 100 characters per second, with the printer offline
+  for 1.5 s halfway through. Run with `--printer FILE --printer-cps 100` and a
+  fresh SVRAM; `make romtest` checks the capture.
+- `print-common.script`: selects *Common Printer* (Epson ESC/P) in SETUP,
+  then types and prints the line. Also part of `make romtest`.
+- `escp2txt.py`: turns a Common Printer capture into plain text
+  (`python3 scripts/escp2txt.py out.prn`).
 
 `type` sends Shift a frame before each capital letter: the Cat ignores a
 Shift that arrives in the same keyboard scan as the key. Leading spaces in

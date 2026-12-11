@@ -10,6 +10,7 @@
  *   400000-47FFFF  DRAM; the 672x344 framebuffer starts at 400000
  *   600000-67FFFF  gate array 1 video timing regs (write-only, address-encoded)
  *   800000-80001F  gate array 3: floppy, keyboard, printer, battery
+ *                  (800004 pr.data: Centronics data + /STROBE, see printer.h)
  *   810000-81001F  MC68681 DUART (odd bytes)
  *   820000-82003F  AMI S35213 modem (bit 7 only)
  *   830000         6.5 ms counter (read)
@@ -25,6 +26,7 @@
 #include "m68k.h"
 #include "floppy.h"
 #include "serial.h"
+#include "printer.h"
 
 cat_t cat;
 
@@ -187,6 +189,16 @@ static void duart_tx(int channel, uint8_t byte)
     }
 }
 
+/* ------------------------------------------------------------ printer --- */
+
+/* Copy the printer's BUSY and /ACK flip-flop onto DUART IP4 and IP1. */
+static void printer_sync(void)
+{
+    duart_set_ip(&cat.duart, 4, printer_ip4());
+    duart_set_ip(&cat.duart, 1, printer_ip1());
+    sync_irq();
+}
+
 /* ------------------------------------------------------- Gate array 3 --- */
 
 static uint16_t keyboard_read(void)
@@ -210,7 +222,9 @@ static uint16_t ga3_read(uint32_t a)
     case 0x06: return (uint16_t)((floppy_data_read(cat_now()) << 8) | 0x80);  /* fd.drd */
     case 0x08: return (uint16_t)((floppy_status_read(cat_now()) << 8) | 0x80);/* fd.status */
     case 0x0a: return keyboard_read();
-    case 0x0e: return 0x0080;     /* battery OK (bit 15 = 0) */
+    case 0x0e: return 0x0080;     /* battery OK (bit 15 = 0). Bits 8/9 may be
+                                     paper out and SLCT/ERR [MAME, unverified];
+                                     the ROM's print code doesn't read them */
     default:   return 0x0080;     /* write-only regs / open bus */
     }
 }
@@ -220,8 +234,8 @@ static void ga3_write(uint32_t a, uint16_t v)
     switch (a & 0x1e) {
     case 0x00: floppy_ctrl_write((uint8_t)(v >> 8), cat_now()); break;
     case 0x02: cat.keyboard_line = (uint8_t)(v >> 8); break;
-    case 0x04: /* Centronics data: TODO printer */
-        if (cat.log_io) fprintf(stderr, "[printer] %02X\n", v >> 8);
+    case 0x04:      /* pr.data: latch the byte and pulse /STROBE */
+        printer_strobe((uint8_t)(v >> 8), cat_now());   /* syncs IP1/IP4 */
         break;
     case 0x06: floppy_data_write((uint8_t)(v >> 8), cat_now()); break;   /* fd.dwr */
     case 0x0e: cat.pr_cont = v; break;   /* also LOCK key LED: 0x0A00 on, 0x0800 off */
@@ -384,6 +398,7 @@ void cat_init(void)
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     floppy_set_clock(cat_now);   /* disk insertion restarts the drive's spin-up */
+    prn.notify = printer_sync;   /* BUSY -> DUART IP4, /ACK flip-flop -> IP1 */
 }
 
 void cat_reset(void)
@@ -397,6 +412,7 @@ void cat_reset(void)
     cat.keyboard_line = 0;
     duart_reset(&cat.duart);
     cat.next_ktobf = cat.cycles + CAT_KTOBF_CYCLES;
+    printer_sync();             /* the printer keeps its state across a reset */
     m68k_pulse_reset();
     sync_irq();
 }
@@ -422,6 +438,11 @@ void cat_run(int cycles)
         int slice = cycles;
         int used;
         uint64_t to_event = cat.next_ktobf - cat.cycles;
+        uint64_t prn_event = printer_next_event();
+        if (prn_event != PRN_NO_EVENT) {
+            uint64_t d = prn_event > cat.cycles ? prn_event - cat.cycles : 0;
+            if (d < to_event) to_event = d;
+        }
         if ((uint64_t)slice > to_event) slice = (int)to_event;
         if (slice < 1) slice = 1;
 
@@ -434,6 +455,8 @@ void cat_run(int cycles)
 
         duart_advance(&cat.duart, used);
         serial_tick(&cat.duart, cat.cycles);    /* host bytes onto the RS-232 line */
+        if (prn_event != PRN_NO_EVENT && cat.cycles >= prn_event)
+            printer_update(cat.cycles);
 
         while (cat.cycles >= cat.next_ktobf) {
             cat.next_ktobf += CAT_KTOBF_CYCLES;

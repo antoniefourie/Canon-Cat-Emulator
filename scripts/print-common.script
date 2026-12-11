@@ -1,0 +1,31 @@
+# Printer test, part 2 (make romtest): select "Common Printer" (Epson
+# ESC/P) in SETUP, type the line again and print it. Run with a fresh
+# SVRAM (-n): the steps assume "Cat180" is selected to start with.
+# SETUP is USE FRONT + [; hold USE FRONT throughout.
+6.0  down  USE-FRONT
+6.2  tap   [
+8.2  tap   [
+10.2 tap   [
+# Main Printer Setup: SPACE moves to "Printer type", LEAP cycles
+12.0 tap   Space
+13.0 tap   LEAP-RIGHT
+14.0 tap   LEAP-RIGHT
+15.0 tap   LEAP-RIGHT
+16.0 tap   LEAP-RIGHT
+17.0 tap   LEAP-RIGHT
+18.0 tap   LEAP-RIGHT
+18.8 shot  tests/build/print-setup.ppm
+19.0 up    USE-FRONT
+20.0 type  hello printer world.
+# highlight the whole line and PRINT
+24.0 down  LEAP-LEFT
+24.1 tap   h
+24.4 up    LEAP-LEFT
+25.0 down  LEAP-LEFT
+25.0 down  LEAP-RIGHT
+25.2 up    LEAP-LEFT
+25.2 up    LEAP-RIGHT
+26.0 down  USE-FRONT
+26.2 tap   j
+26.6 up    USE-FRONT
+29.0 quit

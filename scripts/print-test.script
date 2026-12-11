@@ -1,0 +1,22 @@
+# Printer test (make romtest): type a line, highlight it and PRINT it to the
+# parallel printer. A fresh SVRAM selects "Cat180" on the parallel port.
+# Run with --printer FILE --printer-cps 100 (10 ms a byte, so the job takes
+# about 0.6 s); FILE should then contain the line.
+6.0  type  hello printer world.
+10.0 down  LEAP-LEFT
+10.1 tap   h
+10.4 up    LEAP-LEFT
+# both LEAP keys together: highlight from the leap back to the cursor
+11.0 down  LEAP-LEFT
+11.0 down  LEAP-RIGHT
+11.2 up    LEAP-LEFT
+11.2 up    LEAP-RIGHT
+# USE FRONT + J = PRINT
+12.0 down  USE-FRONT
+12.2 tap   j
+12.6 up    USE-FRONT
+# the printer goes offline halfway through: the Cat must wait, then finish
+12.5 printer off
+14.0 printer on
+16.0 shot  tests/build/print.ppm
+16.5 quit
