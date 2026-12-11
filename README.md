@@ -183,6 +183,44 @@ settings file:
 Then text sent to the Cat goes into the document at the cursor, and
 catterm (`disks/catterm.edsk`, v1.74) works as a terminal in both directions.
 
+### Sending a file with catbox's `sendfile` (macOS and Linux)
+
+You need two terminal windows: one runs catemu, the other sends the file.
+
+1. **Build `sendfile`** once. It's a small C program in the catbox repo
+   (on macOS, `xcode-select --install` first if you've never installed the
+   command-line tools):
+   ```sh
+   git clone https://github.com/classilla/catbox.git
+   cd catbox
+   cc -O2 -o sendfile sendfile.c      # add -std=gnu17 if the compiler complains
+   ```
+2. **Set the Cat's serial port up** once per settings file (see above):
+   `./catemu --script scripts/serial-setup.script --headless 2000`.
+3. **Use CR/LF line endings.** Mac and Linux text files end lines with LF
+   only, and the Cat runs such lines together. Convert first:
+   ```sh
+   perl -pe 's/\r?\n/\r\n/' myfile.txt > myfile-crlf.txt
+   ```
+4. **Terminal 1:** `./catemu --serial pty`. Note the path it prints, e.g.
+   `serial: the Cat's RS-232 port is /dev/ttys007`. It changes every run.
+   Wait for the editor, and put the cursor where the text should go.
+5. **Terminal 2:**
+   ```sh
+   ./sendfile /dev/ttys007 9600 myfile-crlf.txt 1,10
+   ```
+   `9600` matches the Cat's default speed; `1,10` pauses 10 ms after every
+   character, as catbox recommends for a real Cat. It ends with
+   `N bytes transmitted at termination`. The text arrives at about 90
+   characters a second; press DISK (Ctrl+L) afterwards to save it.
+
+For catterm, start catemu with
+`--romset 174 -n cat174.nv --serial pty -d disks/catterm.edsk` (after
+running the setup script on `cat174.nv`); what you send appears on catterm's
+screen. For a quick test without sendfile, run `./catemu --serial tcp:2323`
+and `nc localhost 2323` in the second terminal: what you type there goes to
+the Cat.
+
 How it is emulated:
 - **Real line timing.** Each byte takes the character time at the baud rate,
   data bits, parity and stop bits the Cat set in the DUART. The Cat's "9600"

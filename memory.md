@@ -1,6 +1,6 @@
 # memory.md: catemu (Canon Cat emulator)
 
-Project memory for picking this work up in a new session or tool. Last updated 2026-12-10 (serial port).
+Project memory for picking this work up in a new session or tool. Last updated 2026-12-11 (sendfile how-to, line endings).
 
 ## Goal
 
@@ -121,6 +121,8 @@ optional.
   country/diag DIP switches: 0xFF00 means normal mode, US layout.
 - **Beeper:** DUART OP3 driven by the C/T square wave (OPCR bits 3:2 = 01).
 - **Serial:** channel A is RS-232 (Forth `semit`); channel B is the modem.
+- **Byte writes:** the 68000 replicates a byte on both halves of the data bus, so a byte write to
+  a word register lands in the high byte.
 
 ## Serial port (verified with the real ROMs, 2026-12-10)
 
@@ -141,8 +143,13 @@ optional.
   as separate bytes (0x01 / 0x81).
 - **Unexplained:** catbox says a real Cat drops characters without a 10 ms pause per byte; in
   catemu 6 KB with no pause arrived intact.
-- **Byte writes:** the 68000 replicates a byte on both halves of the data bus, so a byte write to
-  a word register lands in the high byte.
+- **Line endings:** the Cat needs CR/LF. LF-only text (Mac/Linux files) arrives with all lines
+  run together; convert with `perl -pe 's/\r?\n/\r\n/'` (verified 2026-12-11).
+- **Using catbox `sendfile`** (README "Sending a file with catbox's sendfile"): build it from the
+  catbox repo (`cc -O2 -o sendfile sendfile.c`), run the setup script, start
+  `./catemu --serial pty` in one terminal (the pty path changes every run), then
+  `./sendfile <path> 9600 file 1,10` in another. sendfile needs a real terminal for its own
+  stdin/stdout (it calls tcgetattr on them), so it can't run from a non-interactive shell.
 
 ## Floppy
 
