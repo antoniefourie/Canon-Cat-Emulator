@@ -8,7 +8,11 @@
  *                           catbox bootable demo disks)
  *     -n, --nvram FILE      battery-backed SVRAM file (default: cat.nv)
  *     -s, --scale N         window scale (default 2)
- *         --crt             stretch to a 4:3 picture like the Cat's CRT
+ *         --wide            show the 672x344 dots square, a wide 1.95:1
+ *                           picture. Without it the window has the Cat's own
+ *                           CRT picture shape, 170 x 115 mm (1.48:1)
+ *         --crt             the CRT picture shape (the default; kept so older
+ *                           commands still work)
  *         --diag            boot with the diagnostic-mode switch set
  *         --trace N         disassemble the first N instructions to stderr
  *         --log-io          log unhandled I/O accesses to stderr
@@ -367,7 +371,7 @@ static void run_frame(int16_t *audio)
 static void usage(void)
 {
     fprintf(stderr,
-        "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
+        "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--wide] [--diag]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
         "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
         "              [--serial-wait S] [--no-xonxoff] [--printer file] [--printer-cps N]\n"
@@ -393,7 +397,7 @@ int main(int argc, char **argv)
     const char *printfile = NULL;
     int printer_cps = 0;
     long frame = 0;
-    int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
+    int scale = 2, wide = 0, headless = 0, diag = 0, wp = 0, i;
     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
     static int16_t audio[SAMPLES_PER_FRAME];
 
@@ -406,7 +410,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--romset") && more) { if (cat_select_romset(argv[++i])) return 1; }
         else if ((!strcmp(a, "-n") || !strcmp(a, "--nvram")) && more) nvram = argv[++i];
         else if ((!strcmp(a, "-s") || !strcmp(a, "--scale")) && more) scale = atoi(argv[++i]);
-        else if (!strcmp(a, "--crt")) crt = 1;
+        else if (!strcmp(a, "--wide")) wide = 1;
+        else if (!strcmp(a, "--crt")) wide = 0;
         else if (!strcmp(a, "--diag")) diag = 1;
         else if (!strcmp(a, "--trace") && more) cat.trace = atoi(argv[++i]);
         else if (!strcmp(a, "--log-io")) cat.log_io = 1;
@@ -482,7 +487,12 @@ int main(int argc, char **argv)
         return 1;
     }
     {
-        int logical_h = crt ? CAT_SCREEN_W * 3 / 4 : CAT_SCREEN_H;
+        /* The Cat's CRT shows the 672x344 dots as a 170 x 115 mm picture
+         * [Workshop Manual 4-14, 4-16], so its dots are taller than wide.
+         * --wide shows them square instead. */
+        int logical_h = wide ? CAT_SCREEN_H
+                             : (CAT_SCREEN_W * CAT_CRT_H_MM + CAT_CRT_W_MM / 2) / CAT_CRT_W_MM;
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, wide ? "nearest" : "linear");
         SDL_Window *win = SDL_CreateWindow("Canon Cat",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
             CAT_SCREEN_W * scale, logical_h * scale, SDL_WINDOW_RESIZABLE);

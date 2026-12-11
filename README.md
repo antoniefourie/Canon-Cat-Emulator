@@ -31,9 +31,18 @@ three MAME sets there). Either:
   is optional.
 - or provide one pre-interleaved 256 KB image named `cat.bin`.
 
+The window always opens with the shape of the Cat's own screen: the CRT
+shows its 672 × 344 dots as a 170 × 115 mm picture (Workshop Manual 4-14
+and 4-16), about 1.48:1, so the dots are taller than they are wide. catemu
+stretches the picture vertically to match, with smooth scaling. `--wide`
+shows the dots square instead, which makes the picture wider (1.95:1) and
+pixel-sharp. Screenshots (F12, `--screenshot`, script `shot`) are always
+the raw 672 × 344 dots.
+
 ```sh
 ./catemu                 # uses ./roms and saves SVRAM to ./cat.nv
-./catemu --crt -s 2      # 4:3 picture like the original CRT
+./catemu --wide          # square dots: a wide 1.95:1 picture
+./catemu -s 1            # half-size window
 ./catemu --diag          # boot with the diagnostic switch set
 ./catemu -d work.edsk    # with a disk in the drive
 ```

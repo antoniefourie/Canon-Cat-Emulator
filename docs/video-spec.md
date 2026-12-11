@@ -20,6 +20,7 @@ Sources are tagged like `docs/floppy-spec.md`:
 | Question | Answer | Source |
 |---|---|---|
 | Picture | 672 × 344 dots, 1 bit per dot, on a 9" CRT | [WM 1-1, 2-14] |
+| Picture size | **170 × 115 mm** (± 5 mm in the CRT checks, ± 2 mm adjusted), so **1.48:1** with dots about 1.32 times taller than wide | [WM 3-19 to 3-21, 4-14, 4-16] |
 | Dot clock | the 19.968 MHz crystal (the manual rounds to 20 MHz) | [WM 2-6, 2-14] |
 | Character | 8 dots; character clock 2.5 MHz (really 2.496 MHz) = CPU clock / 2 | [WM 2-14] |
 | Line | 104 characters: 84 displayed, front porch 2, sync 10, back porch 8 | [WM 2-14], matches the registers |
@@ -179,6 +180,9 @@ The two axes end differently in this model: HSE is the *last* character (+1 for 
   from the write that completed the timing (the VOC write, 145 µs after reset). Where the real
   counters are at that moment is unknown [Model], so compare *differences* in beam position between
   catemu and the core, or align the two on the first VSYNC.
+- **Window shape**: the window opens at the CRT's 170 × 115 mm shape (672 × 455 logical, smooth
+  scaling). `--wide` shows square dots instead (672 × 344, 1.95:1, sharp). Screenshots are always the
+  raw 672 × 344 dots.
 - **Not modelled**: the picture is still drawn whole from DRAM once per frame (no raster timing, so a
   mid-frame change of the frame buffer shows at the next frame); the registers don't change what is
   displayed (always 672 × 344 from 400000, a note is logged if they disagree); DRAM refresh and
@@ -204,6 +208,8 @@ The two axes end differently in this model: HSE is the *last* character (+1 for 
   shows a different alignment, only the decoder changes.
 - **Sync polarity**: unknown. MAME reads VOC = 0xE0 as "both syncs enabled, positive". For the MiSTer
   scaler and HDMI the polarity is your choice; it only matters for analog output to a real monitor.
+- **Aspect ratio**: set the framework's `VIDEO_ARX`/`VIDEO_ARY` to 170:115 by default, so the scaler
+  shows the picture with the Cat's screen shape, with an OSD option for square dots (672:344).
 - **Output**: 672 × 344 at 60 Hz, 24 kHz horizontal. Feed MiSTer's video pipeline with the real sync
   and blanking. 24 kHz suits few analog monitors directly, so analog output will usually go through
   the scandoubler or scaler.

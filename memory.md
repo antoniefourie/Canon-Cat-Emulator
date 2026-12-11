@@ -81,7 +81,8 @@ uses `-fno-common` (in CPPFLAGS) to stop a macOS arm64 ld warning about `__DATA,
 
 ## CLI
 
-`-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
+`-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--wide` (square dots, 1.95:1; default is the CRT's 170 × 115 mm = 1.48:1 shape,
+WM 4-14/4-16; `--crt` = the default), `--diag`, `--trace N`,
 `--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
 `--serial pty|tcp:PORT|stdin`, `--serial-delay MS`, `--serial-wait S`, `--no-xonxoff`,
 `--printer file`, `--printer-cps N`, `--log-printer`, `--log-video`, `--headless N` (60ths of a
