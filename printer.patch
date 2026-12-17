@@ -1,0 +1,1077 @@
+diff --git a/Makefile b/Makefile
+index 84d1497..9265e49 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,7 +1,7 @@
+ # Canon Cat emulator
+ #   make            build ./catemu (needs SDL2: apt install libsdl2-dev / brew install sdl2)
+ #   make test       build and run the synthetic test ROM (needs m68k binutils)
+-#   make romtest    floppy acceptance test with the real ROMs in ./roms (see scripts/)
++#   make romtest    floppy and printer tests with the real ROMs in ./roms (see scripts/)
+ #   make clean
+ 
+ CC      ?= cc
+@@ -13,7 +13,7 @@ MUSASHI = third_party/musashi
+ CPPFLAGS += -Isrc -I$(MUSASHI) -DMUSASHI_CNF='"m68kconf_cat.h"'
+ WARN = -Wall -Wextra
+ 
+-SRC = src/main.c src/cat.c src/duart.c src/floppy.c
++SRC = src/main.c src/cat.c src/duart.c src/floppy.c src/printer.c
+ MUSASHI_SRC = $(MUSASHI)/m68kcpu.c $(MUSASHI)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
+ 
+ OBJ = $(SRC:.c=.o)
+@@ -24,7 +24,7 @@ all: catemu
+ catemu: $(OBJ) $(MUSASHI_OBJ)
+ 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
+ 
+-src/%.o: src/%.c src/cat.h src/duart.h src/floppy.h src/m68kconf_cat.h $(MUSASHI)/m68kops.h
++src/%.o: src/%.c src/cat.h src/duart.h src/floppy.h src/printer.h src/m68kconf_cat.h $(MUSASHI)/m68kops.h
+ 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) $(SDL_CFLAGS) -c $< -o $@
+ 
+ # Musashi: generate the opcode tables, then compile (quietly - it's third-party code)
+@@ -48,7 +48,7 @@ tests/build/cat.bin: tests/testrom.s
+ 	$(M68K_LD) -Ttext=0 -o tests/build/testrom.elf tests/build/testrom.o
+ 	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/testrom.elf $@
+ 
+-tests/build/selftest: tests/selftest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
++tests/build/selftest: tests/selftest.c src/cat.o src/duart.o src/floppy.o src/printer.o $(MUSASHI_OBJ)
+ 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+ 
+ tests/build/fdrom/cat.bin: tests/fdtest.s
+@@ -57,11 +57,16 @@ tests/build/fdrom/cat.bin: tests/fdtest.s
+ 	$(M68K_LD) -Ttext=0 -o tests/build/fdrom/fdtest.elf tests/build/fdrom/fdtest.o
+ 	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/fdrom/fdtest.elf $@
+ 
+-tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o $(MUSASHI_OBJ)
++tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o src/printer.o $(MUSASHI_OBJ)
+ 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+ 
+-test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest
++tests/build/prtest: tests/prtest.c src/cat.o src/duart.o src/floppy.o src/printer.o $(MUSASHI_OBJ)
++	mkdir -p tests/build
++	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
++
++test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest tests/build/prtest
+ 	./tests/build/selftest
++	./tests/build/prtest tests/build/prtest.prn
+ 	cp tests/disks/catterm.edsk tests/build/catterm.edsk
+ 	./tests/build/fdtest tests/build/catterm.edsk tests/build/fdrom
+ 	./catemu -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
+@@ -78,6 +83,15 @@ romtest: catemu
+ 	./catemu --diag -n tests/build/diag.nv --new-disk tests/build/diag.edsk --log-fdc \
+ 		--script scripts/diag-fdd-check.script --headless 12000 2> tests/build/diag-fdc.log
+ 	@echo "Check tests/build/diag-*.ppm and tests/build/diag-fdc.log (TIMING lines = model problems)"
++	rm -f tests/build/print.nv tests/build/print-cat180.prn tests/build/print-common.prn
++	./catemu -n tests/build/print.nv --printer tests/build/print-cat180.prn --printer-cps 100 \
++		--script scripts/print-test.script --headless 2000
++	grep -q "hello printer world" tests/build/print-cat180.prn
++	rm -f tests/build/print.nv
++	./catemu -n tests/build/print.nv --printer tests/build/print-common.prn \
++		--script scripts/print-common.script --headless 2000
++	grep -q "hello printer world" tests/build/print-common.prn
++	@echo "printer test OK (output in tests/build/print-*.prn)"
+ 
+ clean:
+ 	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h
+diff --git a/README.md b/README.md
+index ed2e41e..b2d3f7d 100644
+--- a/README.md
++++ b/README.md
+@@ -119,6 +119,39 @@ means the emulated timing is off. The ROM's diagnostics produce none.
+ `make romtest` runs the ROM's own floppy diagnostics with a script; see
+ [`scripts/README.md`](scripts/README.md).
+ 
++## Printer
++
++The Cat's parallel (Centronics) port can drive an emulated printer that
++writes everything it receives to a file:
++
++```sh
++./catemu --printer out.prn                   # capture the print job
++./catemu --printer out.prn --printer-cps 120 # as slow as a period dot-matrix printer
++./catemu --printer - --log-printer           # bytes to stdout, with a timed log on stderr
++```
++
++To print: highlight the text (LEAP to its start, then tap both LEAP keys
++together) and press **USE FRONT + J** (PRINT). With only the cursor
++highlighted the Cat prints nothing. **F8** puts the printer offline and back
++online; the Cat waits while it is offline and carries on afterwards.
++
++The Cat formats the page itself, so what lands in the file depends on the
++printer type in SETUP (**USE FRONT + [**, three times to reach *Main Printer
++Setup*, SPACE to *Printer type*, LEAP to change it, all with USE FRONT held):
++
++- **Cat180** (the default with a fresh SVRAM): Canon printer codes.
++- **Common Printer**: Epson ESC/P, the easiest to read back.
++  `python3 scripts/escp2txt.py out.prn` turns it into plain text.
++
++With *Connected to: Serial port* the job goes to the RS-232 port instead,
++which catemu prints to your terminal.
++
++How it works: a write to 800004 latches the byte and strobes it. The printer
++raises BUSY (DUART IP4, inverted), and when it's done pulses /ACK, which
++toggles a flip-flop on DUART IP1. That interrupt makes the ROM send the next
++byte. Details and the ROM evidence are in
++[`docs/printer-spec.md`](docs/printer-spec.md).
++
+ ## Keys
+ 
+ | Cat key | PC / Mac key |
+@@ -130,6 +163,7 @@ means the emulated timing is off. The ROM's diagnostics produce none.
+ | DOCUMENT/PAGE | Page Up / Page Down |
+ | SHIFT LOCK | Caps Lock |
+ | international shift keys | F1 / F2 |
++| *emulator:* printer offline / online | F8 |
+ | *emulator:* eject / insert next disk | F9 |
+ | *emulator:* reset / screenshot | F11 / F12 |
+ 
+@@ -149,11 +183,13 @@ means the emulated timing is off. The ROM's diagnostics produce none.
+ src/cat.c        memory map, gate arrays, keyboard, video, scheduler
+ src/duart.c      MC68681 DUART: IRQs, IP2 keyboard tick, timer/beeper, serial
+ src/floppy.c     drive mechanics, GA3 floppy registers, MFM tracks, eDSK/.img
++src/printer.c    Centronics port (BUSY, /ACK flip-flop) and a printer that writes to a file
+ src/main.c       SDL front end: window, keyboard map, audio, CLI
+ src/m68kconf_cat.h  Musashi configuration (68000 only, trace hook)
+ third_party/musashi  Karl Stenerud's 68000 core (MIT licence)
+ tests/testrom.s  synthetic test ROM (not Canon code) + tests/selftest.c
+ tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
++tests/prtest.c   printer port tests (BUSY/ACK handshake, DUART IP1/IP4)
+ tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
+ ```
+ 
+@@ -186,6 +222,11 @@ The floppy tests use a real Cat disk image and check:
+ - save-and-reload round trips
+ - a 68000 polling loop reading a sector at full CPU speed
+ 
++The printer tests check the BUSY and /ACK handshake through the 800004
++register: the IP1 toggle and its DUART interrupt, lost strobes,
++offline/online, and the output file. `make romtest` also prints from the real
++ROM (Cat180, and Common Printer chosen in SETUP) and checks the captured text.
++
+ Debugging aids:
+ - `--trace N` disassembles the first N instructions.
+ - `--script FILE` replays timed key presses, screenshots, eject/insert
+@@ -206,6 +247,8 @@ Done:
+ - RS-232 output
+ - floppy drive with eDSK/.img images, passing the ROM's own format and
+   FDD Check diagnostics
++- parallel printer: captures print jobs to a file, with the real BUSY/ACK
++  handshake (all three ROM sets)
+ 
+ Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
+ empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
+@@ -218,8 +261,6 @@ Next, in order of usefulness:
+    `--log-fdc` for TIMING lines.
+ 2. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
+    never fires.
+-3. **Printer.** Centronics data at 800004 and /ACK through DUART IP1. Could
+-   write to a file.
+-4. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
++3. **Serial input.** Hook stdin or a TCP socket to `duart_receive()` for a
+    two-way Forth console (catbox's `sendfile` and catterm expect this).
+-5. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
++4. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
+diff --git a/docs/printer-spec.md b/docs/printer-spec.md
+new file mode 100644
+index 0000000..7f26f07
+--- /dev/null
++++ b/docs/printer-spec.md
+@@ -0,0 +1,103 @@
++# Canon Cat parallel printer port: implementation spec
++
++How catemu (and later the MiSTer core) implements the Cat's Centronics printer port. Based on MAME
++`src/mame/canon/cat.cpp` and the v2.40 system ROM's print code, and checked by printing from the
++real ROMs in catemu.
++
++Sources are tagged like `docs/floppy-spec.md`:
++
++- **[MAME]**: MAME driver notes.
++- **[ROM a]**: the v2.40 system ROM (disassembly address `a`), confirmed by running it in catemu.
++- **[Model]**: an assumption in catemu that nothing public confirms yet.
++
++---
++
++## 1. Signals
++
++| Signal | Where the Cat sees it | Notes |
++|---|---|---|
++| D0–D7 | write to **800004** (`pr.data`), high byte | Gate Array 3 latches the byte [MAME] |
++| /STROBE | pulsed by every write to 800004 | Pulse width unknown; catemu treats the write as the strobe [MAME] |
++| BUSY | **DUART IP4, inverted** (IP4 = 1: ready) | No change detection on IP4 (the 68681 only has it on IP0–3) [MAME, ROM 0x24FC] |
++| /ACK | **DUART IP1** through a 74LS74 that **toggles on each rising edge** of /ACK | Every acknowledged byte is an IP1 change, so with ACR bit 1 set it is a DUART interrupt [MAME] |
++| PE, SLCT/ERR | maybe bits 8 and 9 of 80000E (`pr.cont`) on read | Unverified [MAME]. The print code doesn't read them; catemu returns 0 |
++| `pr.cont` write (80000E) | bits 8/9: CC and LEDE line enables; 0x0A00/0x0800 = LOCK key LED | Not printer data. catemu stores it for the keyboard/country-code read [MAME] |
++
++There's no printer DMA and no printer interrupt of its own: everything goes through the DUART, which is
++the Cat's only interrupt source.
++
++## 2. What the ROM does
++
++Seen in the v2.40 ROM and confirmed by tracing it in catemu:
++
++- **Setup at reset.** ACR = 0xE6, later 0x66. Both enable IP1 and IP2 change interrupts. IMR = 0xA2:
++  input port change, RxRDYA and RxRDYB [ROM 0x39FA, 0x283E].
++- **Printing runs in the DUART interrupt handler** (entry 0x2224, shared with the keyboard tick and
++  serial receive). If printing is active (bit 11 of its status word), it takes the next byte from the
++  print buffer, then:
++  - parallel: **only if IP4 = 1 (not busy)** writes the byte to 800004 (`btst #4` on the DUART IP
++    register, then `move.b d1,0x800004`) [ROM 0x24FC–0x2506]
++  - serial ("Alternate Printer"): waits for TxRDY on channel A and writes the byte to THRA, with
++    optional XON/XOFF and DSR handshakes [ROM 0x250E–0x254C]
++- One byte per interrupt. An /ACK edge raises an interrupt, so a printer that acknowledges promptly
++  gets its next byte straight away. **Without /ACK the keyboard tick (every 6.5536 ms) still drives the
++  loop**, so the Cat also prints, slowly, to a printer that never acknowledges.
++- **Offline or busy printer**: the Cat simply waits. There's no timeout and no message; printing
++  resumes when BUSY drops. (catemu: offline for 1.5 s halfway through a job, nothing lost.)
++- **What starts a print**: USE FRONT + J (PRINT) prints the **highlighted text**. With only the
++  cursor highlighted, nothing is sent.
++- **Printer type** comes from SETUP → Main Printer Setup: Cat180 (the default on a fresh SVRAM),
++  VP3103II, New AP Series, AP400 Series, AP300 Series, BubbleJet Printer, Common Printer, No Printer.
++  "Connected to" chooses the parallel port or the serial port. The driver formats the page itself, so
++  the bytes depend on the type: Cat180 sends Canon escape codes; **Common Printer sends Epson ESC/P**
++  (`ESC @`, `ESC P`, `ESC C n`, then the text and a form feed).
++
++v1.74 and the recompiled v2.40 send the same bytes for the same document.
++
++## 3. The emulated printer (catemu)
++
++`src/printer.c` models the cable and a printer that writes every byte it receives to a file:
++
++```
++strobe (write 800004)   BUSY high; the byte goes to the file
+++ byte time             /ACK low        (default 250 cycles ≈ 50 µs; --printer-cps N sets it)
+++ 25 cycles (5 µs)      /ACK high: the IP1 flip-flop toggles, BUSY low
++```
++
++- A strobe while BUSY is high is **lost** (counted and logged), as on a real printer. The ROM never
++  does this, because it checks IP4 first.
++- **Offline** (F8, or `printer off` in a script) holds BUSY high, like the printer's SELECT button.
++- **No printer** (no `--printer`): BUSY reads as ready and the bytes go nowhere, which is what catemu
++  did before. Whether the real Cat's BUSY input floats high or low with nothing attached is not known
++  [Model].
++- The flip-flop and BUSY state belong to the printer, not the Cat, so they survive a Cat reset.
++- Line changes are scheduled events in `cat_run()`, exact to the instruction boundary, the same
++  way as the keyboard tick.
++
++Timing is a fast buffered printer by default, which is also the most convenient. `--printer-cps 120`
++behaves like a period dot-matrix printer: the Cat then spends most of the job waiting on BUSY.
++
++## 4. Verification
++
++- `make test`: `tests/prtest.c` drives 800004 through the real bus code and checks BUSY, the /ACK
++  pulse, the IP1 toggle and DUART interrupt, lost strobes, offline/online and the output file.
++- `make romtest` (real ROMs): `scripts/print-test.script` prints a highlighted line with the default
++  Cat180 type at 100 characters per second, with the printer going offline halfway through for 1.5 s; `scripts/print-common.script` selects
++  Common Printer in SETUP and prints again. Both captures must contain the text.
++
++## 5. Notes for the MiSTer core
++
++- GA3 side: an 8-bit output latch at 800004 and a one-shot /STROBE on the write. A pulse of 1–5 µs
++  (5–25 CPU clocks) is safe for any Centronics printer.
++- Board side: the 74LS74 toggle on /ACK into IP1 and an inverter from BUSY into IP4. Both are outside
++  GA3, so they belong in the top-level board module, not the GA3 module.
++- For a real printer, wire the MiSTer user port or an I/O board to D0–D7, /STROBE, BUSY and /ACK. For an
++  emulated one, stream the bytes to the HPS (like catemu's file) and generate BUSY/ACK in the FPGA
++  with the timing in §3.
++- To compare with catemu, trace writes to 800004 with their CPU cycle times (catemu `--log-printer`).
++
++## 6. Open questions
++
++- Which `pr.cont` read bits (if any) carry PE and SLCT/ERR, and the IPP line (MAME's guess: bit 11 of
++  the `pr.cont` write).
++- The real /STROBE width and how BUSY floats with no printer attached.
+diff --git a/memory.md b/memory.md
+index c925199..52dc293 100644
+--- a/memory.md
++++ b/memory.md
+@@ -1,6 +1,6 @@
+ # memory.md: catemu (Canon Cat emulator)
+ 
+-Project memory for picking this work up in a new session or tool. Last updated 2026-12-01 (floppy changes from the Workshop Manual).
++Project memory for picking this work up in a new session or tool. Last updated 2026-12-11 (parallel printer).
+ 
+ ## Goal
+ 
+@@ -19,14 +19,15 @@ serving as the reference for comparing traces.
+   - MC68681 DUART: IRQs, keyboard tick, beeper, RS-232 TX
+   - floppy drive with eDSK and raw `.img` images, timed to the Workshop Manual
+     (`docs/floppy-spec.md`)
++  - parallel printer to a file (`--printer FILE`), real BUSY/ACK handshake
++    (`docs/printer-spec.md`)
+   - `--script` for timed key presses/screenshots; `make romtest` runs the ROM's
+-    floppy diagnostics
++    floppy diagnostics and two print jobs
+ - **All tests pass** (`make test`). The real ROMs are in `roms/` (all three MAME sets). The v2.40
+   ROM boots to the editor, and the ROM's own floppy diagnostics pass (`make romtest`): Format Disk,
+   then FDD Check read-only (4 passes) and write-before-read (2 passes), no errors.
+ - **Not done:**
+   - watchdog/NMI firing
+-  - printer
+   - serial input (RX)
+   - modem/DTMF
+   - GA1 video timing registers (ignored)
+@@ -38,10 +39,12 @@ src/main.c        SDL front end: CLI, window, key map, audio, frame pacing
+ src/cat.c/.h      memory map, gate arrays 2/3, keyboard, video, scheduler, cat_now()
+ src/duart.c/.h    MC68681 model
+ src/floppy.c/.h   drive mechanics, GA3 floppy registers, MFM track build/parse, eDSK/.img I/O
++src/printer.c/.h  Centronics port (BUSY -> IP4, /ACK flip-flop -> IP1) and a printer writing to a file
+ src/m68kconf_cat.h  Musashi config (68000 only, instruction hook for --trace)
+ third_party/musashi Karl Stenerud's 68000 core (MIT). m68kops.c is generated by m68kmake.
+ tests/testrom.s + selftest.c   machine tests (synthetic ROM, not Canon code)
+ tests/fdtest.s  + fdtest.c     floppy tests (68000 read ROM + C register-level tests)
++tests/prtest.c                 printer port tests (handshake, DUART IP1/IP4, output file)
+ tests/disks/catterm.edsk       real Cat disk from catbox (BSD licence, see CATBOX-LICENSE.txt)
+ ```
+ 
+@@ -50,11 +53,11 @@ Build needs SDL2. `make test` also needs `binutils-m68k-linux-gnu` (as/ld/objcop
+ ## CLI
+ 
+ `-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--crt` (4:3), `--diag`, `--trace N`,
+-`--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
+-`--headless N`, `--screenshot f.ppm`.
++`--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--printer file`,
++`--printer-cps N`, `--log-printer`, `--script file`, `--headless N`, `--screenshot f.ppm`.
+ 
+-`-d` can be given up to 8 times (multi-disk sets). Hotkeys: F9 ejects, or inserts the next `-d`
+-disk; F11 resets; F12 takes a screenshot.
++`-d` can be given up to 8 times (multi-disk sets). Hotkeys: F8 printer offline/online; F9 ejects,
++or inserts the next `-d` disk; F11 resets; F12 takes a screenshot.
+ 
+ catbox bootable disks (`catcpic` payload, e.g. the slideshow) need `--romset 174`: the payload
+ only runs on v1.74. On v2.40 the disk loads as a plain document (the Forth source). Verified:
+@@ -93,6 +96,11 @@ optional.
+   country/diag DIP switches: 0xFF00 means normal mode, US layout.
+ - **Beeper:** DUART OP3 driven by the C/T square wave (OPCR bits 3:2 = 01).
+ - **Serial:** channel A is RS-232 (Forth `semit`); channel B is the modem.
++- **Printer:** write 800004 = data + /STROBE. BUSY → DUART IP4 (inverted), /ACK rising edge toggles
++  a flip-flop on IP1 (an IP1-change interrupt). The ROM sends one byte per DUART interrupt, only when
++  IP4 = 1 (ROM 0x24FC–0x2506). PRINT (USE FRONT + J) prints the highlighted text only. The default
++  printer type on a fresh SVRAM is Cat180; "Common Printer" is Epson ESC/P
++  (`scripts/escp2txt.py`). See `docs/printer-spec.md`.
+ - **Byte writes:** the 68000 replicates a byte on both halves of the data bus, so a byte write to
+   a word register lands in the high byte.
+ 
+@@ -200,10 +208,9 @@ A software CRC suggests the hardware hands the CPU decoded bytes.
+ 1. Load and save a real Cat document in the editor (catbox `catterm.edsk`) with `--log-fdc`.
+    The editor's disk code is Forth, not the diagnostic driver.
+ 2. Watchdog/NMI.
+-3. Printer to a file.
+-4. Serial RX (stdin or TCP) for a two-way Forth console and catbox `sendfile`/catterm.
+-5. Modem/DTMF.
+-6. Later: a MiSTer core (fx68k CPU, same memory map).
++3. Serial RX (stdin or TCP) for a two-way Forth console and catbox `sendfile`/catterm.
++4. Modem/DTMF.
++5. Later: a MiSTer core (fx68k CPU, same memory map).
+ 
+ ## References
+ 
+diff --git a/scripts/README.md b/scripts/README.md
+index 404268f..6962d6c 100644
+--- a/scripts/README.md
++++ b/scripts/README.md
+@@ -13,6 +13,7 @@ Lines starting with `#` are comments.
+ | `type` | text | tap each character (US layout, 160 ms apart; capitals use Shift) |
+ | `shot` | file | write a PPM screenshot |
+ | `eject` / `insert` | | remove / re-insert the `-d` disk |
++| `printer` | `on` / `off` | put the `--printer` printer online / offline |
+ | `quit` | | stop (the disk and SVRAM are saved) |
+ 
+ Keys are SDL key names (`Space`, `Return`, `Left Alt`, `6`, `F1`, ...) or the
+@@ -25,3 +26,11 @@ Cat names `LEAP-LEFT`, `LEAP-RIGHT`, `USE-FRONT`, `UNDO`, `ERASE`, `PAGE`.
+   Run it with `make romtest` (needs the real ROMs in `roms/`). The timings are
+   estimates from the Workshop Manual and still need checking against the real
+   ROMs.
++- `print-test.script`: prints a highlighted line to the parallel printer
++  (default Cat180 type) at 100 characters per second, with the printer offline
++  for 1.5 s halfway through. Run with `--printer FILE --printer-cps 100` and a
++  fresh SVRAM; `make romtest` checks the capture.
++- `print-common.script`: selects *Common Printer* (Epson ESC/P) in SETUP,
++  then types and prints the line. Also part of `make romtest`.
++- `escp2txt.py`: turns a Common Printer capture into plain text
++  (`python3 scripts/escp2txt.py out.prn`).
+diff --git a/scripts/escp2txt.py b/scripts/escp2txt.py
+new file mode 100644
+index 0000000..c8b8634
+--- /dev/null
++++ b/scripts/escp2txt.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""Turn a catemu printer capture into plain text.
++
++Works for the Cat's "Common Printer" setting, which sends Epson ESC/P (FX-80
++style) codes. Printing codes (bold, underline, pitch, margins) are dropped;
++form feeds become a line of dashes between pages.
++
++    python3 scripts/escp2txt.py capture.prn > capture.txt
++"""
++import sys
++
++# ESC commands and how many parameter bytes follow the command letter
++FIXED = {
++    '@': 0, '0': 0, '1': 0, '2': 0, '4': 0, '5': 0, '6': 0, '7': 0, '8': 0, '9': 0,
++    '<': 0, '=': 0, '>': 0, '#': 0, 'E': 0, 'F': 0, 'G': 0, 'H': 0, 'M': 0, 'P': 0,
++    'g': 0, 'O': 0, 'T': 0, 'j': 1, '3': 1, 'A': 1, 'J': 1, '-': 1, 'W': 1, 'w': 1,
++    'l': 1, 'Q': 1, 'N': 1, 'U': 1, 'x': 1, 'S': 1, 'p': 1, '!': 1, 'k': 1, 'R': 1,
++    't': 1, 'I': 1, 'i': 1, 's': 1, 'r': 1, 'm': 1, 'a': 1, '/': 1, 'q': 1, 'X': 1,
++    '$': 2, '\\': 2, '%': 1, '?': 2, 'f': 2, 'e': 2, 'C': 1, 'b': 0,
++}
++GRAPHICS = {'K': 1, 'L': 2, 'Y': 2, 'Z': 3, '^': 0}   # n1 n2 then n1+256*n2 columns
++
++
++def convert(data):
++    out, i, n = [], 0, len(data)
++    while i < n:
++        c = data[i]
++        i += 1
++        if c == 0x1b and i < n:                     # ESC
++            cmd = chr(data[i])
++            i += 1
++            if cmd == 'C' and i < n and data[i] == 0:
++                i += 2                              # ESC C 0 n: page length in inches
++            elif cmd in ('D', 'B', 'b'):            # tab stops, NUL-terminated
++                while i < n and data[i] != 0:
++                    i += 1
++                i += 1
++            elif cmd == '*' and i + 2 < n:          # ESC * m n1 n2 graphics
++                cols = data[i + 1] + 256 * data[i + 2]
++                i += 3 + cols
++            elif cmd in GRAPHICS and i + 1 < n:
++                cols = data[i] + 256 * data[i + 1]
++                i += 2 + cols * (3 if cmd == '^' else 1)
++            elif cmd == '&' and i + 2 < n:          # download characters: skip the lot
++                return ''.join(out) + '\n[download characters not decoded]\n'
++            else:
++                i += FIXED.get(cmd, 0)
++        elif c == 0x0d:
++            if i < n and data[i] != 0x0a:
++                out.append('\r')                    # overstrike: rare, keep as CR
++        elif c == 0x0a:
++            out.append('\n')
++        elif c == 0x0c:
++            out.append('\n' + '-' * 72 + '\n')
++        elif c == 0x09:
++            out.append('\t')
++        elif c == 0x08:
++            if out and out[-1] not in '\n':
++                out.pop()
++        elif 0x20 <= c < 0x7f:
++            out.append(chr(c))
++        elif c >= 0xa0:
++            out.append(bytes([c]).decode('latin-1'))
++        # other control codes (SO, SI, DC2, DC4, ...) only change the type style
++    return ''.join(out)
++
++
++def main():
++    if len(sys.argv) != 2:
++        sys.exit(__doc__)
++    with open(sys.argv[1], 'rb') as f:
++        sys.stdout.write(convert(f.read()))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/print-common.script b/scripts/print-common.script
+new file mode 100644
+index 0000000..10f9c6d
+--- /dev/null
++++ b/scripts/print-common.script
+@@ -0,0 +1,31 @@
++# Printer test, part 2 (make romtest): select "Common Printer" (Epson
++# ESC/P) in SETUP, type the line again and print it. Run with a fresh
++# SVRAM (-n): the steps assume "Cat180" is selected to start with.
++# SETUP is USE FRONT + [; hold USE FRONT throughout.
++6.0  down  USE-FRONT
++6.2  tap   [
++8.2  tap   [
++10.2 tap   [
++# Main Printer Setup: SPACE moves to "Printer type", LEAP cycles
++12.0 tap   Space
++13.0 tap   LEAP-RIGHT
++14.0 tap   LEAP-RIGHT
++15.0 tap   LEAP-RIGHT
++16.0 tap   LEAP-RIGHT
++17.0 tap   LEAP-RIGHT
++18.0 tap   LEAP-RIGHT
++18.8 shot  tests/build/print-setup.ppm
++19.0 up    USE-FRONT
++20.0 type  hello printer world.
++# highlight the whole line and PRINT
++24.0 down  LEAP-LEFT
++24.1 tap   h
++24.4 up    LEAP-LEFT
++25.0 down  LEAP-LEFT
++25.0 down  LEAP-RIGHT
++25.2 up    LEAP-LEFT
++25.2 up    LEAP-RIGHT
++26.0 down  USE-FRONT
++26.2 tap   j
++26.6 up    USE-FRONT
++29.0 quit
+diff --git a/scripts/print-test.script b/scripts/print-test.script
+new file mode 100644
+index 0000000..d305890
+--- /dev/null
++++ b/scripts/print-test.script
+@@ -0,0 +1,22 @@
++# Printer test (make romtest): type a line, highlight it and PRINT it to the
++# parallel printer. A fresh SVRAM selects "Cat180" on the parallel port.
++# Run with --printer FILE --printer-cps 100 (10 ms a byte, so the job takes
++# about 0.6 s); FILE should then contain the line.
++6.0  type  hello printer world.
++10.0 down  LEAP-LEFT
++10.1 tap   h
++10.4 up    LEAP-LEFT
++# both LEAP keys together: highlight from the leap back to the cursor
++11.0 down  LEAP-LEFT
++11.0 down  LEAP-RIGHT
++11.2 up    LEAP-LEFT
++11.2 up    LEAP-RIGHT
++# USE FRONT + J = PRINT
++12.0 down  USE-FRONT
++12.2 tap   j
++12.6 up    USE-FRONT
++# the printer goes offline halfway through: the Cat must wait, then finish
++12.5 printer off
++14.0 printer on
++16.0 shot  tests/build/print.ppm
++16.5 quit
+diff --git a/src/cat.c b/src/cat.c
+index 137b91f..4973531 100644
+--- a/src/cat.c
++++ b/src/cat.c
+@@ -10,6 +10,7 @@
+  *   400000-47FFFF  DRAM; the 672x344 framebuffer starts at 400000
+  *   600000-67FFFF  gate array 1 video timing regs (write-only, address-encoded)
+  *   800000-80001F  gate array 3: floppy, keyboard, printer, battery
++ *                  (800004 pr.data: Centronics data + /STROBE, see printer.h)
+  *   810000-81001F  MC68681 DUART (odd bytes)
+  *   820000-82003F  AMI S35213 modem (bit 7 only)
+  *   830000         6.5 ms counter (read)
+@@ -24,6 +25,7 @@
+ #include "cat.h"
+ #include "m68k.h"
+ #include "floppy.h"
++#include "printer.h"
+ 
+ cat_t cat;
+ 
+@@ -187,6 +189,16 @@ static void duart_tx(int channel, uint8_t byte)
+     }
+ }
+ 
++/* ------------------------------------------------------------ printer --- */
++
++/* Copy the printer's BUSY and /ACK flip-flop onto DUART IP4 and IP1. */
++static void printer_sync(void)
++{
++    duart_set_ip(&cat.duart, 4, printer_ip4());
++    duart_set_ip(&cat.duart, 1, printer_ip1());
++    sync_irq();
++}
++
+ /* ------------------------------------------------------- Gate array 3 --- */
+ 
+ static uint16_t keyboard_read(void)
+@@ -210,7 +222,9 @@ static uint16_t ga3_read(uint32_t a)
+     case 0x06: return (uint16_t)((floppy_data_read(cat_now()) << 8) | 0x80);  /* fd.drd */
+     case 0x08: return (uint16_t)((floppy_status_read(cat_now()) << 8) | 0x80);/* fd.status */
+     case 0x0a: return keyboard_read();
+-    case 0x0e: return 0x0080;     /* battery OK (bit 15 = 0) */
++    case 0x0e: return 0x0080;     /* battery OK (bit 15 = 0). Bits 8/9 may be
++                                     paper out and SLCT/ERR [MAME, unverified];
++                                     the ROM's print code doesn't read them */
+     default:   return 0x0080;     /* write-only regs / open bus */
+     }
+ }
+@@ -220,8 +234,8 @@ static void ga3_write(uint32_t a, uint16_t v)
+     switch (a & 0x1e) {
+     case 0x00: floppy_ctrl_write((uint8_t)(v >> 8), cat_now()); break;
+     case 0x02: cat.keyboard_line = (uint8_t)(v >> 8); break;
+-    case 0x04: /* Centronics data: TODO printer */
+-        if (cat.log_io) fprintf(stderr, "[printer] %02X\n", v >> 8);
++    case 0x04:      /* pr.data: latch the byte and pulse /STROBE */
++        printer_strobe((uint8_t)(v >> 8), cat_now());   /* syncs IP1/IP4 */
+         break;
+     case 0x06: floppy_data_write((uint8_t)(v >> 8), cat_now()); break;   /* fd.dwr */
+     case 0x0e: cat.pr_cont = v; break;   /* also LOCK key LED: 0x0A00 on, 0x0800 off */
+@@ -384,6 +398,7 @@ void cat_init(void)
+     m68k_init();
+     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+     floppy_set_clock(cat_now);   /* disk insertion restarts the drive's spin-up */
++    prn.notify = printer_sync;   /* BUSY -> DUART IP4, /ACK flip-flop -> IP1 */
+ }
+ 
+ void cat_reset(void)
+@@ -397,6 +412,7 @@ void cat_reset(void)
+     cat.keyboard_line = 0;
+     duart_reset(&cat.duart);
+     cat.next_ktobf = cat.cycles + CAT_KTOBF_CYCLES;
++    printer_sync();             /* the printer keeps its state across a reset */
+     m68k_pulse_reset();
+     sync_irq();
+ }
+@@ -422,6 +438,11 @@ void cat_run(int cycles)
+         int slice = cycles;
+         int used;
+         uint64_t to_event = cat.next_ktobf - cat.cycles;
++        uint64_t prn_event = printer_next_event();
++        if (prn_event != PRN_NO_EVENT) {
++            uint64_t d = prn_event > cat.cycles ? prn_event - cat.cycles : 0;
++            if (d < to_event) to_event = d;
++        }
+         if ((uint64_t)slice > to_event) slice = (int)to_event;
+         if (slice < 1) slice = 1;
+ 
+@@ -433,6 +454,8 @@ void cat_run(int cycles)
+         cycles -= used;
+ 
+         duart_advance(&cat.duart, used);
++        if (prn_event != PRN_NO_EVENT && cat.cycles >= prn_event)
++            printer_update(cat.cycles);
+ 
+         while (cat.cycles >= cat.next_ktobf) {
+             cat.next_ktobf += CAT_KTOBF_CYCLES;
+diff --git a/src/main.c b/src/main.c
+index 1f0dad5..bcbd958 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -22,6 +22,11 @@
+  *                           violations to stderr
+  *         --fdc-settle      return noise from the data register for 21 ms
+  *                           after a head step, like the real drive
++ *         --printer FILE    attach a parallel printer that writes every byte
++ *                           it receives to FILE ("-" = stdout)
++ *         --printer-cps N   printer speed in characters per second
++ *                           (default: a fast buffered printer, ~20000)
++ *         --log-printer     log the bytes sent to the printer to stderr
+  *         --script FILE     timed key presses/actions, e.g. to drive the ROM's
+  *                           diagnostic menus (see scripts/README.md)
+  *         --headless N      run N frames with no window, then exit
+@@ -31,6 +36,7 @@
+  *          Ctrl or Cmd       = USE FRONT    Backspace = ERASE   \ = UNDO
+  *          Page Up/Down      = DOCUMENT/PAGE  Caps Lock = SHIFT LOCK
+  *          F1 / F2 = international left/right shift keys
++ *          F8 = printer online/offline
+  *          F9 = eject / insert the next -d disk   F11 = reset   F12 = screenshot
+  */
+ #include <stdio.h>
+@@ -39,6 +45,7 @@
+ #include <SDL.h>
+ #include "cat.h"
+ #include "floppy.h"
++#include "printer.h"
+ 
+ #define AUDIO_RATE   44100
+ #define SAMPLES_PER_FRAME (AUDIO_RATE / CAT_FPS)
+@@ -109,10 +116,11 @@ static void handle_key(SDL_Scancode sc, int down)
+  *   shot FILE                     write a PPM screenshot
+  *   eject                         remove the disk
+  *   insert [FILE]                 insert FILE (default: the next -d disk)
++ *   printer on|off                put the printer online / offline
+  *   quit                          stop (flushes the disk and SVRAM)
+  * Lines starting with # are comments. Times are from power-on.
+  */
+-enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT };
++enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_PRINTER, EV_QUIT };
+ typedef struct { long frame; int kind; SDL_Scancode sc; char arg[256]; } script_ev_t;
+ 
+ static script_ev_t *script;
+@@ -208,6 +216,8 @@ static int load_script(const char *path)
+         } else if (!strcmp(cmd, "shot"))   script_add(fr, EV_SHOT, SDL_SCANCODE_UNKNOWN, arg);
+         else if (!strcmp(cmd, "eject"))    script_add(fr, EV_EJECT, SDL_SCANCODE_UNKNOWN, NULL);
+         else if (!strcmp(cmd, "insert"))   script_add(fr, EV_INSERT, SDL_SCANCODE_UNKNOWN, arg);
++        else if (!strcmp(cmd, "printer") && (!strcmp(arg, "on") || !strcmp(arg, "off")))
++            script_add(fr, EV_PRINTER, SDL_SCANCODE_UNKNOWN, arg);
+         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
+         else {
+             fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
+@@ -260,6 +270,7 @@ static int script_step(long frame, int wp, uint32_t *pixels)
+             else insert_next_disk(wp);
+             break;
+         }
++        case EV_PRINTER: printer_set_online(!strcmp(e->arg, "on")); break;
+         case EV_QUIT:   return 1;
+         }
+     }
+@@ -308,15 +319,27 @@ static void usage(void)
+     fprintf(stderr,
+         "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--crt] [--diag]\n"
+         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
+-        "              [--fdc-settle] [--script file] [--trace N] [--log-io]\n"
++        "              [--fdc-settle] [--printer file] [--printer-cps N] [--log-printer]\n"
++        "              [--script file] [--trace N] [--log-io]\n"
+         "              [--headless N] [--screenshot file.ppm]\n");
+ }
+ 
++static void printer_report(void)
++{
++    if (!prn.out) return;
++    fprintf(stderr, "printer: %llu bytes received", (unsigned long long)prn.bytes);
++    if (prn.lost) fprintf(stderr, ", %llu lost (strobed while busy)", (unsigned long long)prn.lost);
++    fprintf(stderr, "\n");
++    printer_close();
++}
++
+ /* --------------------------------------------------------------- main --- */
+ 
+ int main(int argc, char **argv)
+ {
+     const char *romdir = "roms", *nvram = "cat.nv", *shot = NULL, *scriptfile = NULL;
++    const char *printfile = NULL;
++    int printer_cps = 0;
+     long frame = 0;
+     int scale = 2, crt = 0, headless = 0, diag = 0, wp = 0, i;
+     static uint32_t pixels[CAT_SCREEN_W * CAT_SCREEN_H];
+@@ -347,6 +370,9 @@ int main(int argc, char **argv)
+         else if (!strcmp(a, "--wp")) wp = 1;
+         else if (!strcmp(a, "--log-fdc")) fd.log = 1;
+         else if (!strcmp(a, "--fdc-settle")) fd.settle_noise = 1;
++        else if (!strcmp(a, "--printer") && more) printfile = argv[++i];
++        else if (!strcmp(a, "--printer-cps") && more) printer_cps = atoi(argv[++i]);
++        else if (!strcmp(a, "--log-printer")) prn.log = 1;
+         else if (!strcmp(a, "--script") && more) scriptfile = argv[++i];
+         else if (!strcmp(a, "--headless") && more) headless = atoi(argv[++i]);
+         else if (!strcmp(a, "--screenshot") && more) shot = argv[++i];
+@@ -365,6 +391,10 @@ int main(int argc, char **argv)
+     if (n_disks) {
+         if (floppy_insert(disks[0], wp) != 0) return 1;
+     }
++    if (printfile) {
++        if (printer_open(printfile, printer_cps) != 0) return 1;
++        fprintf(stderr, "printer: parallel port -> %s\n", printfile);
++    }
+     cat_reset();
+ 
+     /* ---- headless: for testing and debugging ---- */
+@@ -379,6 +409,7 @@ int main(int argc, char **argv)
+         if (shot && write_ppm(shot, pixels) == 0) printf("wrote %s\n", shot);
+         floppy_flush();
+         cat_save_svram(nvram);
++        printer_report();
+         return 0;
+     }
+ 
+@@ -419,6 +450,13 @@ int main(int argc, char **argv)
+                     int down = e.type == SDL_KEYDOWN;
+                     if (e.key.repeat) continue;   /* the Cat does its own repeat */
+                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F11) { cat_reset(); continue; }
++                    if (down && e.key.keysym.scancode == SDL_SCANCODE_F8) {
++                        if (prn.out) {
++                            printer_set_online(!prn.online);
++                            printf("printer: %s\n", prn.online ? "online" : "offline");
++                        }
++                        continue;
++                    }
+                     if (down && e.key.keysym.scancode == SDL_SCANCODE_F9) {
+                         if (fd.inserted) floppy_eject();
+                         else insert_next_disk(wp);
+@@ -456,6 +494,7 @@ int main(int argc, char **argv)
+ 
+         floppy_flush();
+         cat_save_svram(nvram);
++        printer_report();
+         if (dev) SDL_CloseAudioDevice(dev);
+         SDL_DestroyTexture(tex);
+         SDL_DestroyRenderer(ren);
+diff --git a/src/printer.c b/src/printer.c
+new file mode 100644
+index 0000000..175a2b8
+--- /dev/null
++++ b/src/printer.c
+@@ -0,0 +1,106 @@
++/*
++ * Centronics printer port and an emulated printer that captures to a file.
++ * See printer.h for the signals and the timing model.
++ */
++#include <string.h>
++#include "printer.h"
++#include "cat.h"
++
++printer_t prn = {
++    NULL, 1, PRN_DEFAULT_CYCLES, 0, 1, 1, PRN_NO_EVENT, PRN_NO_EVENT, 0, 0, 0, NULL
++};
++
++static void lines_changed(void)
++{
++    if (prn.notify) prn.notify();
++}
++
++int printer_open(const char *path, int cps)
++{
++    printer_close();
++    if (!strcmp(path, "-")) prn.out = stdout;
++    else prn.out = fopen(path, "wb");
++    if (!prn.out) {
++        fprintf(stderr, "printer: can't open %s\n", path);
++        return -1;
++    }
++    prn.byte_cycles = cps > 0 ? (uint32_t)(CAT_CPU_HZ / cps) : PRN_DEFAULT_CYCLES;
++    if (prn.byte_cycles < PRN_ACK_CYCLES) prn.byte_cycles = PRN_ACK_CYCLES;
++    prn.online = 1;
++    prn.in_progress = 0;
++    prn.ack = 1;
++    prn.t_ack_low = prn.t_ack_high = PRN_NO_EVENT;
++    prn.bytes = prn.lost = 0;
++    lines_changed();
++    return 0;
++}
++
++void printer_close(void)
++{
++    if (prn.out && prn.out != stdout) fclose(prn.out);
++    else if (prn.out) fflush(prn.out);
++    prn.out = NULL;
++    lines_changed();
++}
++
++void printer_set_online(int online)
++{
++    prn.online = online ? 1 : 0;
++    if (prn.log) fprintf(stderr, "[printer] %s\n", prn.online ? "online" : "offline");
++    lines_changed();
++}
++
++int printer_ip4(void)
++{
++    /* no printer: the line floats and the Cat sees "ready" (bytes go nowhere) */
++    if (!prn.out) return 1;
++    return !(prn.in_progress || !prn.online);
++}
++
++int printer_ip1(void)
++{
++    return prn.ack_ff;
++}
++
++void printer_strobe(uint8_t byte, uint64_t now)
++{
++    if (!prn.out) return;
++    printer_update(now);
++    if (!printer_ip4()) {
++        /* a real printer ignores the strobe while BUSY */
++        prn.lost++;
++        if (prn.log) fprintf(stderr, "[printer] %10.6fs %02X lost: strobe while busy\n",
++                             now / CAT_CPU_HZ, byte);
++        return;
++    }
++    fputc(byte, prn.out);
++    fflush(prn.out);
++    prn.bytes++;
++    if (prn.log) fprintf(stderr, "[printer] %10.6fs %02X %c\n", now / CAT_CPU_HZ, byte,
++                         byte >= 0x20 && byte < 0x7f ? byte : ' ');
++    prn.in_progress = 1;
++    prn.t_ack_low = now + prn.byte_cycles;
++    prn.t_ack_high = prn.t_ack_low + PRN_ACK_CYCLES;
++    lines_changed();
++}
++
++void printer_update(uint64_t now)
++{
++    if (prn.t_ack_low != PRN_NO_EVENT && now >= prn.t_ack_low) {
++        prn.ack = 0;
++        prn.t_ack_low = PRN_NO_EVENT;
++    }
++    if (prn.t_ack_high != PRN_NO_EVENT && now >= prn.t_ack_high) {
++        /* /ACK rising edge: BUSY drops and the flip-flop toggles */
++        prn.ack = 1;
++        prn.t_ack_high = PRN_NO_EVENT;
++        prn.in_progress = 0;
++        prn.ack_ff ^= 1;
++        lines_changed();
++    }
++}
++
++uint64_t printer_next_event(void)
++{
++    return prn.t_ack_low != PRN_NO_EVENT ? prn.t_ack_low : prn.t_ack_high;
++}
+diff --git a/src/printer.h b/src/printer.h
+new file mode 100644
+index 0000000..b6ab636
+--- /dev/null
++++ b/src/printer.h
+@@ -0,0 +1,73 @@
++/*
++ * Canon Cat Centronics (parallel) printer port, plus an emulated printer on
++ * the other end of the cable that writes what it receives to a file.
++ *
++ * The Cat side (Gate Array 3 + DUART, per MAME's cat.cpp and the v2.40 ROM):
++ *   800004 pr.data   write: latch the byte and pulse /STROBE
++ *   DUART IP4        BUSY, inverted (1 = printer ready)
++ *   DUART IP1        a 74LS74 flip-flop that toggles on each rising edge of
++ *                    /ACK, so every acknowledged byte is an IP1 change and,
++ *                    with ACR bit 1 set, a DUART interrupt
++ *
++ * How the ROM prints (v2.40, interrupt handler at 0x2224): with printing
++ * active it takes the next byte from its print buffer, checks IP4, and
++ * writes pr.data only if the printer isn't busy (ROM 0x24FC-0x2506). The
++ * handler runs on every DUART interrupt, so the /ACK edge sends the next
++ * byte straight away. Without /ACK the 6.5 ms keyboard tick still sends one
++ * byte per interrupt, just slowly.
++ *
++ * The emulated printer, per byte:
++ *   strobe            BUSY goes high, the byte is written to the file
++ *   + byte time       /ACK goes low
++ *   + 5 us            /ACK goes high (IP1 flip-flop toggles), BUSY goes low
++ * Offline (the printer's SELECT button) holds BUSY high; the Cat waits.
++ */
++#ifndef PRINTER_H
++#define PRINTER_H
++
++#include <stdint.h>
++#include <stdio.h>
++
++#define PRN_ACK_CYCLES      25              /* /ACK low ~5 us */
++#define PRN_DEFAULT_CYCLES  250             /* strobe -> /ACK ~50 us (fast, buffered printer) */
++#define PRN_NO_EVENT        UINT64_MAX
++
++typedef struct {
++    FILE    *out;               /* NULL = no printer on the cable */
++    int      online;            /* 0 = offline: BUSY held high */
++    uint32_t byte_cycles;       /* strobe -> /ACK low */
++
++    int      in_progress;       /* a byte is being "printed" */
++    int      ack;               /* /ACK line level (1 = idle) */
++    uint8_t  ack_ff;            /* the 74LS74 feeding DUART IP1 */
++    uint64_t t_ack_low;         /* pending events (PRN_NO_EVENT = none) */
++    uint64_t t_ack_high;
++
++    uint64_t bytes;             /* bytes received */
++    uint64_t lost;              /* strobes while busy (data lost on a real printer) */
++    int      log;
++    void   (*notify)(void);     /* called whenever BUSY or the IP1 flip-flop changes */
++} printer_t;
++
++extern printer_t prn;
++
++/* Attach a printer writing to path ("-" = stdout). cps = 0: fast default. */
++int      printer_open(const char *path, int cps);
++void     printer_close(void);
++
++/* /STROBE with the byte on the data lines (a write to pr.data). */
++void     printer_strobe(uint8_t byte, uint64_t now);
++
++/* Advance the printer to time now (CPU cycles). */
++void     printer_update(uint64_t now);
++
++/* Time of the next line change, or PRN_NO_EVENT. */
++uint64_t printer_next_event(void);
++
++void     printer_set_online(int online);
++
++/* Line levels as the DUART sees them. */
++int      printer_ip4(void);     /* NOT BUSY */
++int      printer_ip1(void);     /* /ACK flip-flop */
++
++#endif
+diff --git a/tests/prtest.c b/tests/prtest.c
+new file mode 100644
+index 0000000..14ace4a
+--- /dev/null
++++ b/tests/prtest.c
+@@ -0,0 +1,104 @@
++/*
++ * Centronics printer port tests (no ROM needed): the BUSY / /ACK handshake
++ * as the DUART sees it, through the real GA3 register write at 800004.
++ *
++ *   prtest OUTFILE
++ */
++#include <stdio.h>
++#include <string.h>
++#include "cat.h"
++#include "printer.h"
++#include "m68k.h"
++
++static int fails;
++
++#define CHECK(cond, ...) do { \
++    if (cond) { printf("ok   "); printf(__VA_ARGS__); printf("\n"); } \
++    else { printf("FAIL "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
++
++static int ip(int pin) { return (cat.duart.ip >> pin) & 1; }
++
++/* Write pr.data the way the ROM does (moveb dN,0x800004). */
++static void pr_data(uint8_t b) { m68k_write_memory_8(0x800004, b); }
++
++/* Advance the printer to time t, as cat_run() does at its events. */
++static void run_to(uint64_t t)
++{
++    cat.cycles = t;
++    printer_update(t);
++}
++
++int main(int argc, char **argv)
++{
++    const char *out = argc > 1 ? argv[1] : "tests/build/prtest.prn";
++    uint64_t t;
++    int ff, i;
++    FILE *f;
++    char buf[64];
++    size_t n;
++
++    cat_init();
++    cat_reset();
++
++    /* no printer on the cable: BUSY floats to "ready", strobes go nowhere */
++    CHECK(ip(4) == 1, "no printer: IP4 (NOT BUSY) = 1");
++    pr_data('x');
++    CHECK(ip(4) == 1 && prn.bytes == 0, "no printer: strobe ignored");
++
++    if (printer_open(out, 0) != 0) return 1;
++    duart_write(&cat.duart, 4, 0x02);          /* ACR: IP1 change interrupts on */
++    duart_write(&cat.duart, 5, 0x80);          /* IMR: input port change */
++    duart_read(&cat.duart, 4);                 /* clear stale IPCR deltas */
++    ff = ip(1);
++
++    /* one byte: BUSY high on the strobe, /ACK after the byte time, BUSY low */
++    t = cat.cycles = 1000;
++    pr_data('A');
++    CHECK(ip(4) == 0, "strobe: BUSY goes high (IP4 = 0)");
++    CHECK(printer_next_event() == t + PRN_DEFAULT_CYCLES, "strobe: /ACK due after the byte time");
++    run_to(t + PRN_DEFAULT_CYCLES);
++    CHECK(prn.ack == 0 && ip(4) == 0 && ip(1) == ff, "/ACK low: still busy, flip-flop unchanged");
++    run_to(t + PRN_DEFAULT_CYCLES + PRN_ACK_CYCLES);
++    CHECK(ip(4) == 1, "/ACK rising edge: BUSY low (IP4 = 1)");
++    CHECK(ip(1) != ff, "/ACK rising edge: IP1 flip-flop toggles");
++    CHECK(duart_irq(&cat.duart), "/ACK rising edge: DUART input-change interrupt");
++    CHECK((duart_read(&cat.duart, 4) & 0x20) != 0, "IPCR shows the IP1 change");
++    CHECK(printer_next_event() == PRN_NO_EVENT, "no events left");
++
++    /* a strobe while busy is lost, as on a real printer */
++    t = cat.cycles = 10000;
++    pr_data('B');
++    pr_data('!');
++    CHECK(prn.lost == 1 && prn.bytes == 2, "strobe while busy: byte lost");
++    run_to(t + PRN_DEFAULT_CYCLES + PRN_ACK_CYCLES);
++
++    /* offline holds BUSY; going online releases it */
++    printer_set_online(0);
++    CHECK(ip(4) == 0, "offline: BUSY high");
++    printer_set_online(1);
++    CHECK(ip(4) == 1, "online: BUSY low");
++
++    /* a few more bytes, then the file has exactly what was accepted */
++    t = cat.cycles = 20000;
++    for (i = 0; i < 3; i++) {
++        pr_data((uint8_t)("C\r\n")[i]);
++        t += PRN_DEFAULT_CYCLES + PRN_ACK_CYCLES;
++        run_to(t);
++    }
++    printer_close();
++    CHECK(ip(4) == 1, "printer detached: IP4 floats to 1");
++
++    f = fopen(out, "rb");
++    n = f ? fread(buf, 1, sizeof buf, f) : 0;
++    if (f) fclose(f);
++    CHECK(n == 5 && !memcmp(buf, "ABC\r\n", 5), "output file holds \"ABC\\r\\n\"");
++
++    /* --printer-cps sets the byte time */
++    printer_open(out, 100);
++    CHECK(prn.byte_cycles == (uint32_t)(CAT_CPU_HZ / 100), "--printer-cps 100: 10 ms per byte");
++    printer_close();
++
++    if (fails) { printf("PRINTER TEST FAILED (%d)\n", fails); return 1; }
++    printf("PRINTER TEST OK\n");
++    return 0;
++}

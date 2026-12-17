@@ -24,6 +24,13 @@ typedef struct {
     uint8_t rx_enabled, tx_enabled;
     uint8_t rx_fifo[3];
     int     rx_count;
+    uint8_t rx_shift;       /* 4th byte, waiting in the receive shift register */
+    int     rx_shift_full;
+    int     overrun;        /* SR bit 4, cleared by the "reset error status" command */
+    int     tx_level;       /* characters in the transmitter: 0, 1 or 2 (shift + THR) */
+    uint8_t tx_hold[2];     /* [0] = next to shift out (or shifting), [1] = in THR */
+    int     tx_shifting;    /* tx_hold[0] is on the line */
+    double  tx_left;        /* CPU cycles until the shifting character is out */
 } duart_channel;
 
 typedef struct {
@@ -61,8 +68,20 @@ void    duart_set_ip(duart_t *d, int pin, int level);
 /* Advance the counter/timer by a number of CPU cycles. */
 void    duart_advance(duart_t *d, int cpu_cycles);
 
-/* Feed a received byte into a channel (0 = A / RS-232, 1 = B / modem). */
+/* Feed a received byte into a channel (0 = A / RS-232, 1 = B / modem), at the
+ * moment its stop bit ends. FIFO full + shift register full = overrun. */
 void    duart_receive(duart_t *d, int channel, uint8_t byte);
+
+/* 1 if the channel's receiver is enabled */
+int     duart_rx_enabled(const duart_t *d, int channel);
+
+/* CPU cycles one character takes on the line (start + data + parity + stop
+ * bits at the baud rate in CSR/ACR), for the receiver (rx = 1) or
+ * transmitter (rx = 0). 0 if the baud source isn't modelled. */
+double  duart_char_cycles(const duart_t *d, int channel, int rx);
+
+/* Current baud rate of a channel (0 if not modelled), for messages. */
+double  duart_baud(const duart_t *d, int channel, int rx);
 
 /* 1 if the IRQ output is asserted */
 int     duart_irq(const duart_t *d);

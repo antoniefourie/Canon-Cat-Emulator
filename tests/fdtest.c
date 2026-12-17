@@ -334,7 +334,7 @@ int main(int argc, char **argv)
         if (cat_load_roms(romdir)) return 1;
         floppy_insert(disk, 1);
         cat_reset();
-        for (i = 0; i < 100; i++) cat_run((int)(CAT_CPU_HZ / CAT_FPS));   /* 2 s */
+        for (i = 0; i < 2 * CAT_FPS; i++) cat_run((int)(CAT_CPU_HZ / CAT_FPS));   /* 2 s */
         flag = (uint32_t)cat.svram[0] << 24 | cat.svram[1] << 16 | cat.svram[2] << 8 | cat.svram[3];
         floppy_read_sector(2, 5, b);
         CHECK(flag == 1 && !memcmp(cat.dram + 0x10000, b, 512),

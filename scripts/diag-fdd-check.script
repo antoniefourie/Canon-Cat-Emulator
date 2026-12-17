@@ -3,7 +3,7 @@
 #
 # Run with:  make romtest      (needs the real ROMs in ./roms)
 # or:        ./catemu --diag --new-disk diag.edsk --log-fdc \
-#                     --script scripts/diag-fdd-check.script --headless 8000
+#                     --script scripts/diag-fdd-check.script --headless 14400
 #
 # Timings checked against the v2.40 ROM (self diagnosis < 25 s, format ~21 s,
 # one FDD Check pass ~19 s).

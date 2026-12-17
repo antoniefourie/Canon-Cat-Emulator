@@ -123,8 +123,11 @@ the drive is simply deselected. Status reads then show every drive line inactive
 ## 4. Drive mechanics and timing
 
 These timings come from the drive check waveforms [WM 3-9 to 3-13]. The **Action** column says what catemu
-should do. Most of them are best enforced as `--log-fdc` warnings rather than as failures: the
-firmware should already honour them, and a violation is a sign that the emulated timing is off.
+should do. They are reported as `--log-fdc` warnings, never enforced. A warning is a hint when a
+disk operation fails, not an error in itself: the ROM's diagnostic driver keeps to every limit,
+but the editor's Forth disk code routinely breaks some of them (DIR and STEP in the same write,
+STEP 0.1 ms after WGATE off, reads 6–9 ms after a step) and still saves and loads correctly
+(§8, editor test).
 
 | Parameter | Manual | catemu now | Action |
 |---|---|---|---|
@@ -270,9 +273,18 @@ code, ROM checksums, RAM, SV-RAM), then shows the **Manual Check Menu**:
 | 8 | Disk verify error | Written data doesn't read back the same |
 | 9 | Wrong header found | Wrong sector ID or track; skew handling |
 
-Add these as a scripted test once the real ROMs are available, for example
-`--headless` with scripted keys, or a `--script` option, plus a screenshot or a check of the
-screen text.
+`make romtest` runs the diagnostics above from `scripts/diag-fdd-check.script`.
+
+**Editor save and load** (2026-12-10). The editor saves and loads through its own Forth disk
+code, not the diagnostic driver, so `make romtest` tests it separately on v2.40 and v1.74
+(`tests/editor-save-load.sh`):
+
+1. Fresh Cat, blank disk: type a sentence, press DISK (USE FRONT + L). The Cat formats the blank
+   disk itself (about 140 KB written) and saves. Check: the sentence is in the image.
+2. Fresh Cat (new SVRAM file) with that disk: the document loads at power-on. Add a sentence and
+   press DISK, which saves over the document. Check: both sentences are in the image, in a row.
+
+Both ROMs pass.
 
 ---
 
@@ -289,8 +301,9 @@ All done (2026-12-01), covered by `make test` and `make romtest`:
    - STEP or deselect < 1 ms after WGATE off
    - data reads < 21 ms after a STEP (once per step)
 
-   The first five of each kind are printed; the totals are reported at motor off. The real ROM's
-   diagnostics produce none.
+   The first five of each kind are printed; the totals are reported at motor off. The ROM's
+   diagnostics produce none; the editor's disk code produces a few of each kind while working
+   correctly, so the warnings are hints, not errors.
 4. **b0/b2 logging.** Every change is logged with the track position, the byte under the head,
    the next byte and the last byte written.
 5. **`--fdc-settle`.** Returns noise from `fd.drd` for 21 ms after a step. Off by default.
@@ -332,6 +345,22 @@ All done (2026-12-01), covered by `make test` and `make romtest`:
 
   A standard PC drive can stand in only if it gives **true READY on pin 34** instead of
   DISKCHG. Community reports from the Canon Cat group say the same.
+
+### CPU timing and wait states (decision, 2026-12-10)
+
+The ROM's cycle-counted write loops (§0, item 4) are also evidence about the CPU bus: they hit
+exactly 160 cycles per byte only if every access is a standard 4-cycle 68000 bus cycle. Those loops
+read from DRAM, use a CRC table and write to GA3, so the real Cat must run the CPU **without wait
+states** on DRAM, ROM and GA3. Video fetches must use the bus cycles the 68000 leaves idle.
+
+- **catemu:** zero wait states (matches the hardware) and Musashi's per-instruction timing (an
+  access may land up to ~20 cycles early or late within an instruction; nothing on the Cat is that
+  sensitive). No bus-cycle-accurate core is planned.
+- **MiSTer:** fx68k is exact to the bus cycle by design. Give it zero-wait-state DRAM, ROM and GA3
+  accesses and keep video DMA in the idle bus slots. Compare against catemu at instruction level,
+  not cycle level.
+- **Revisit** only if real-hardware behaviour or an fx68k trace shows a timing divergence nothing
+  else explains.
 
 ---
 
