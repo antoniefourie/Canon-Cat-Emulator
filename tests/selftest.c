@@ -37,7 +37,7 @@ int main(void)
     cat_render(px);
     if (box_filled(3, 5)) { puts("FAIL keyboard: key release not seen"); fails++; }
 
-    /* interrupt rate: KTOBF toggles every 6.5536 ms -> ~152.6 IRQs per second */
+    /* interrupt rate: KTOBF toggles every 6.564 ms -> ~152.3 IRQs per second */
     {
         uint32_t before = (uint32_t)cat.svram[0] << 24 | cat.svram[1] << 16 | cat.svram[2] << 8 | cat.svram[3];
         for (i = 0; i < CAT_FPS; i++) cat_run((int)(CAT_CPU_HZ / CAT_FPS));

@@ -40,7 +40,7 @@ Seen in the v2.40 ROM and confirmed by tracing it in catemu:
   - serial ("Alternate Printer"): waits for TxRDY on channel A and writes the byte to THRA, with
     optional XON/XOFF and DSR handshakes [ROM 0x250E–0x254C]
 - One byte per interrupt. An /ACK edge raises an interrupt, so a printer that acknowledges promptly
-  gets its next byte straight away. **Without /ACK the keyboard tick (every 6.5536 ms) still drives the
+  gets its next byte straight away. **Without /ACK the keyboard tick (every 6.564 ms) still drives the
   loop**, so the Cat also prints, slowly, to a printer that never acknowledges.
 - **Offline or busy printer**: the Cat simply waits. There's no timeout and no message; printing
   resumes when BUSY drops. (catemu: offline for 1.5 s halfway through a job, nothing lost.)

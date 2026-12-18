@@ -13,7 +13,10 @@
 #define CAT_XTAL        19968000.0
 #define CAT_CPU_HZ      (CAT_XTAL / 4)          /* 4.992 MHz 68000 */
 #define CAT_DUART_HZ    (CAT_XTAL * 2 / 11)     /* ~3.63 MHz */
-#define CAT_KTOBF_CYCLES 32768                  /* 6.5536 ms in CPU cycles */
+#define CAT_KTOBF_CYCLES 32768                  /* 6.564 ms in CPU cycles */
+#define CAT_WDT_TICKS   128     /* watchdog NMI after this many KTOBF ticks with no
+                                   kick (840 ms): the top bit of GA2's 8-bit counter.
+                                   An inference, not documented; see memory.md */
 
 #define CAT_SCREEN_W    672
 #define CAT_SCREEN_H    344
@@ -37,7 +40,10 @@ typedef struct {
 
     /* gate array state */
     uint16_t counter_6ms;
-    uint8_t  wdt_counter;
+    uint8_t  wdt_counter;       /* KTOBF ticks since the last kick (850001) */
+    uint16_t wdt_limit;         /* NMI when the counter reaches this; 0 = never */
+    uint8_t  wdt_nmi;           /* the watchdog is holding /NMI low */
+    uint32_t wdt_fired;         /* NMIs since power-on */
     uint8_t  ktobf_ff;
     uint8_t  video_enable;
     uint8_t  video_invert;
@@ -53,6 +59,7 @@ typedef struct {
 
     int      trace;             /* instructions left to trace */
     int      log_io;            /* log unhandled I/O accesses */
+    int      log_wdt;           /* report every watchdog NMI on stderr */
 } cat_t;
 
 extern cat_t cat;
@@ -64,6 +71,9 @@ void cat_reset(void);
 
 /* Run the CPU and devices for (about) n CPU cycles. */
 void cat_run(int cycles);
+
+/* Simulate a crash (IRQs masked, CPU stopped) for testing the watchdog. */
+void cat_hang(void);
 
 /* Render the 1bpp framebuffer into 32-bit ARGB pixels (672x344). */
 void cat_render(uint32_t *pixels);

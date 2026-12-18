@@ -17,6 +17,7 @@ Lines starting with `#` are comments.
 | `eject` | | remove the disk |
 | `insert` | [file] | insert a file, or the next `-d` disk |
 | `printer` | `on` / `off` | put the `--printer` printer online / offline |
+| `hang` | | simulate a crash: mask interrupts and stop the CPU, so only the watchdog NMI can recover it |
 | `quit` | | stop (the disk and SVRAM are saved) |
 
 Keys are SDL key names (`Space`, `Return`, `Left Alt`, `6`, `F1`, ...) or the
