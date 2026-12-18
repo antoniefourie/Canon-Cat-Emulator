@@ -368,14 +368,15 @@ states** on DRAM, ROM and GA3. Video fetches must use the bus cycles the 68000 l
 
 - **SV-RAM is 8 KB** [WM 1-6, 4-10]. With the real ROM, catemu's self-diagnosis already reports
   `00002000`, so no change is needed.
-- **SV ROM1 and SV ROM2 fail the checksum** in self-diagnosis ("True 00000000", read `005C0000`
-  and `01000000`). Only SV ROM0 (the spelling ROM) is fitted, so the empty SV ROM sockets
-  should probably read as zero or open bus rather than mirroring ROM0. Not floppy-related; not
-  changed yet.
+- **SV ROM1 and SV ROM2 failed the checksum** in self-diagnosis ("True 00000000", read `005C0000`
+  and `01000000`). Those reads are `0x2E × 0x20000` and `0x80 × 0x20000`: catemu filled the empty
+  sockets with the open-bus pattern 2E80. The ROM's expected value for an empty socket is
+  00000000, the same as MAME's zero-filled (ERASE00) region, so catemu now reads 00 there and both
+  pass (fixed 2026-12-18). The even bytes of 240000–27FFFF have no socket and still read 0x2E.
 - **System RAM is 256 KB as standard, plus an optional 128 KB** [WM 1-6, 4-10]. Self-diagnosis
-  lists RAM banks 00–03 and 10–13 as standard, 20–23 as the option and 30–33 as not fitted. catemu
-  maps 512 KB, so the diagnostic will show all 16 banks as present. This is harmless, but for
-  accuracy, add a `--ram 256|384|512` option.
+  lists RAM banks 00–03 and 10–13 as standard, 20–23 as the option and 30–33 as not fitted.
+  `--ram 256|384|512` (default 512) fits 2, 3 or 4 rows of 128 KB. Rows that aren't fitted read
+  open bus and ignore writes, and self-diagnosis marks them (inverse video) (added 2026-12-18).
 - The keyboard is scanned every 6.5 ms through KTOBF → DUART → IRQ [WM 2-4], which confirms what
   catemu already does.
 - The self-diagnosis country code reads `80` when the test switch (D7) is high [WM 4-9]. That's
