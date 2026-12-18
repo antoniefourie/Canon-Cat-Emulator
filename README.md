@@ -286,6 +286,29 @@ toggles a flip-flop on DUART IP1. That interrupt makes the ROM send the next
 byte. Details and the ROM evidence are in
 [`docs/printer-spec.md`](docs/printer-spec.md).
 
+## Watchdog
+
+Gate Array 2 has a watchdog: a counter of 6.564 ms keyboard ticks that the
+firmware clears by writing 840000 with bit 3 set. While interrupts are
+running, the ROM's interrupt handler does this every third tick. If the Cat
+stops servicing interrupts (a crash, a halted CPU, interrupts masked too
+long), the counter reaches its limit and fires the 68000's NMI. The ROM's
+NMI handler saves the registers and restarts the editor, keeping the
+document.
+
+```sh
+./catemu --log-wdt              # report every watchdog NMI on stderr
+./catemu --wdt-ticks 0          # turn the watchdog off
+./catemu --wdt-ticks 200        # fire after 200 ticks instead of 128
+```
+
+The trip point isn't documented anywhere. catemu fires at 128 ticks
+(840 ms), when the top bit of the 8-bit counter sets. It can't be lower than
+85, because the ROM's own diagnostic power-on goes 84 ticks without a kick.
+The evidence, the ROM's NMI handler and notes for the MiSTer core are in
+[`docs/watchdog-spec.md`](docs/watchdog-spec.md). To try it, the `--script`
+action `hang` simulates a crash (`scripts/watchdog-recovery.script`).
+
 ## Keys
 
 | Cat key | PC / Mac key |
@@ -327,13 +350,16 @@ tests/testrom.s  synthetic test ROM (not Canon code) + tests/selftest.c
 tests/fdtest.s   68000 floppy read test ROM + tests/fdtest.c (floppy tests)
 tests/prtest.c   printer port tests (BUSY/ACK handshake, DUART IP1/IP4)
 tests/videotest.c  video timing register tests (decoding, timing, beam position)
+tests/wdtest.s   watchdog test ROM + tests/wdtest.c (watchdog/NMI tests)
 tests/disks/     catterm.edsk, a real Cat disk from catbox (BSD licence)
 disks/           Cat disks to try: catterm, raskin, the slideshow pair (catbox)
 docs/floppy-spec.md  floppy spec: Workshop Manual + ROM disassembly
+docs/watchdog-spec.md  watchdog/NMI spec: trip-point evidence, ROM NMI handler
 scripts/         --script files used by make romtest
 tests/editor-save-load.sh  editor save-and-load test (make romtest)
 tests/serialtest.c         DUART serial and line-pacing tests (make test)
 tests/serial-romtest.sh    serial port test with the real ROMs (make romtest)
+tests/watchdog-romtest.sh  watchdog crash-recovery test with the real ROMs (make romtest)
 roms/            the three MAME ROM sets
 ```
 
@@ -343,13 +369,13 @@ CPU cycles (400 lines of 104 eight-dot characters at 19.968 MHz; see
 frames. `main.c` runs the CPU one audio sample at a time
 (~113 cycles) so the beeper can be sampled. `cat_run()` advances the DUART
 timer and fires the gate-array "KTOBF" tick every 32768 CPU cycles
-(6.5536 ms). Each tick toggles DUART IP2, and the resulting level-1
+(6.564 ms). Each tick toggles DUART IP2, and the resulting level-1
 interrupt is what makes the firmware scan the keyboard.
 
 ## Testing
 
 `make test` needs 68000 cross binutils (`binutils-m68k-linux-gnu` on Linux,
-`m68k-elf-binutils` on macOS). It assembles two tiny test ROMs.
+`m68k-elf-binutils` on macOS). It assembles three tiny test ROMs.
 
 The machine tests check:
 - boot from the reset vectors
@@ -378,6 +404,12 @@ The floppy tests use a real Cat disk image and check:
 - save-and-reload round trips
 - a 68000 polling loop reading a sector at full CPU speed
 
+The watchdog tests check:
+- no NMI while the program kicks the watchdog
+- an NMI 128 ticks into a hang, even with interrupts masked
+- what the NMI handler reads at 850000 (PFAIL and the counter)
+- one NMI per hang, `--wdt-ticks`, `--wdt-ticks 0` and reset
+
 `make romtest` uses the real ROMs:
 - **Diagnostics (v2.40):** boots with the diagnostic switch set and runs the
   ROM's own Format Disk and FDD Check (read-only, then write-before-read).
@@ -395,6 +427,11 @@ The floppy tests use a real Cat disk image and check:
   SETUP, send a sentence over RS-232 and save; the sentence must be on the
   disk. On v1.74, catterm must send what's typed on the Cat out of the
   serial port.
+- **Watchdog, checked automatically (v2.40 and v1.74):** type a sentence,
+  crash the CPU (script `hang`), and expect exactly one NMI. The ROM
+  restarts the editor; more text is typed and saved, and both must be on
+  the disk. Every romtest run uses `--log-wdt`, so an unexpected NMI shows
+  up in the logs.
 
 Screenshots and the `--log-fdc` traces go to `tests/build/`.
 
@@ -408,6 +445,8 @@ Debugging aids:
 - `--script FILE` replays timed key presses, screenshots, eject/insert
   (see [`scripts/README.md`](scripts/README.md)).
 - `--log-io` reports I/O the emulator doesn't handle yet.
+- `--log-wdt` reports each watchdog NMI with the tick count and PC; the
+  script action `hang` crashes the CPU on purpose.
 - `--log-video` logs the video gate array programming, the timing it gives
   (24.000 kHz, 60.000 Hz) and video on/off with the beam position, for
   comparing with the MiSTer core.
@@ -436,6 +475,8 @@ Done:
   handshake (all three ROM sets)
 - video timing: the gate array registers are decoded and match the Workshop
   Manual's timing chart; catemu runs at the Cat's real 60 Hz
+- watchdog/NMI: a crash fires the NMI after 840 ms and the ROM recovers the
+  editor with the document intact (v2.40 and v1.74)
 
 Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
 empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
@@ -448,8 +489,6 @@ the decision in [`memory.md`](memory.md) and
 
 Next, in order of usefulness:
 
-1. **Watchdog / NMI.** The watchdog counter at 850000 is modelled, but it
-   never fires.
-2. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
+1. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
    a `--ram 256|384|512` option to match real machines.
-3. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
+2. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).

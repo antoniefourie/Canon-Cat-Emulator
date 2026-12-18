@@ -1,0 +1,16 @@
+# Watchdog recovery test (run by make romtest).
+# Type a sentence, then crash the CPU (IRQs masked, STOP). After ~840 ms the
+# watchdog fires the NMI; the ROM's handler (v2.40: 0x839A) kicks the
+# watchdog and restarts the editor with the document intact. Type more and
+# save to the blank disk (DISK = USE FRONT + L): the image must hold both.
+20    type  Watchdog survivor.
+24    shot  tests/build/wdt-1-before.ppm
+25    hang
+25.5  shot  tests/build/wdt-2-hung.ppm
+30    shot  tests/build/wdt-3-recovered.ppm
+30.5  type  Still typing.
+34    shot  tests/build/wdt-4-typing.ppm
+35    down  USE-FRONT
+35.1  tap   l
+35.4  up    USE-FRONT
+80    quit

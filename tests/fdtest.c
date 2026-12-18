@@ -331,6 +331,7 @@ int main(int argc, char **argv)
     {
         uint32_t flag;
         cat_init();
+        cat.wdt_limit = 0;      /* fdtest.s never kicks the watchdog (real firmware does) */
         if (cat_load_roms(romdir)) return 1;
         floppy_insert(disk, 1);
         cat_reset();

@@ -15,16 +15,28 @@
  *   810000-81001F  MC68681 DUART (odd bytes)
  *   820000-82003F  AMI S35213 modem (bit 7 only)
  *   830000         6.5 ms counter (read)
- *   840000         GA2 output port: video enable/invert, watchdog, phone relays
- *   850000         watchdog / power-fail status (read)
+ *   840000         GA2 output port: video enable/invert, watchdog kick, phone relays
+ *   850000         power-fail status (high byte) / watchdog counter (low byte)
  *   860000         test control bits
  *
- * The DUART is the only interrupt source (IRQ level 1, autovectored).
+ * Interrupts: the DUART is IRQ level 1; the GA2 watchdog drives /NMI
+ * (level 7). Both are autovectored.
+ *
+ * Watchdog: GA2 counts KTOBF ticks (6.564 ms). Writing 840000 with bit 3
+ * set clears the count. If the firmware stops doing that for CAT_WDT_TICKS
+ * ticks, /NMI goes low and the ROM's NMI handler (v2.40: 0x839A) saves the
+ * registers, kicks the watchdog and restarts the editor. /NMI stays low until
+ * the next kick, so it fires once per hang (68000 level 7 is edge-triggered).
  */
 #include <stdio.h>
 #include <string.h>
 #include "cat.h"
 #include "m68k.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "m68kcpu.h"   /* cat_hang() sets the STOP state */
+#pragma GCC diagnostic pop
 #include "floppy.h"
 #include "serial.h"
 #include "printer.h"
@@ -178,7 +190,23 @@ uint64_t cat_now(void)
 
 static void sync_irq(void)
 {
-    m68k_set_irq(duart_irq(&cat.duart) ? 1 : 0);
+    m68k_set_irq(cat.wdt_nmi ? 7 : duart_irq(&cat.duart) ? 1 : 0);
+}
+
+/* /NMI follows the counter: low from the limit until the next kick. The
+   counter is 8 bits, so if nothing kicks it wraps and fires again. */
+static void wdt_update(void)
+{
+    int nmi = cat.wdt_limit && cat.wdt_counter >= cat.wdt_limit;
+    if (nmi && !cat.wdt_nmi) {
+        cat.wdt_fired++;
+        if (cat.log_wdt)
+            fprintf(stderr, "[watchdog] NMI %u: no kick for %u ticks (%.0f ms), pc %06X\n",
+                    cat.wdt_fired, cat.wdt_counter,
+                    cat.wdt_counter * CAT_KTOBF_CYCLES * 1000.0 / CAT_CPU_HZ,
+                    m68k_get_reg(NULL, M68K_REG_PC));
+    }
+    cat.wdt_nmi = (uint8_t)nmi;
 }
 
 static void duart_tx(int channel, uint8_t byte)
@@ -278,7 +306,11 @@ static void io_write16(uint32_t a, uint16_t v)
         break;
     case 2: break;                                 /* modem: TODO */
     case 4:                                        /* GA2 output port */
-        if (v & 0x08) cat.wdt_counter = 0;
+        if (v & 0x08) {                            /* kick: releases /NMI */
+            cat.wdt_counter = 0;
+            wdt_update();
+            sync_irq();
+        }
         cat.video_enable = (v >> 2) & 1;
         cat.video_invert = (uint8_t)(1 - ((v >> 4) & 1));
         video_opr_changed(cat.video_enable, cat.video_invert, cat_now());
@@ -406,12 +438,14 @@ void cat_init(void)
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     floppy_set_clock(cat_now);   /* disk insertion restarts the drive's spin-up */
     prn.notify = printer_sync;   /* BUSY -> DUART IP4, /ACK flip-flop -> IP1 */
+    cat.wdt_limit = CAT_WDT_TICKS;
 }
 
 void cat_reset(void)
 {
     cat.counter_6ms = 0;
     cat.wdt_counter = 0;
+    cat.wdt_nmi = 0;
     floppy_ctrl_write(0, cat.cycles);
     cat.video_enable = 1;
     cat.video_invert = 0;
@@ -432,6 +466,7 @@ static void ktobf_tick(void)
     cat.ktobf_ff ^= 1;
     duart_set_ip(&cat.duart, 2, cat.ktobf_ff);
     cat.wdt_counter++;
+    wdt_update();
     cat.counter_6ms++;
     sync_irq();
 }
@@ -473,6 +508,14 @@ void cat_run(int cycles)
         sync_irq();
     }
     cat.cycle_debt = -cycles;
+}
+
+/* Simulate a crash: mask IRQs 1-6 and halt the CPU as a STOP #$2700 would.
+   Only the watchdog's NMI can get it going again. */
+void cat_hang(void)
+{
+    m68k_set_reg(M68K_REG_SR, 0x2700);
+    m68ki_cpu.stopped |= STOP_LEVEL_STOP;
 }
 
 void cat_render(uint32_t *px)

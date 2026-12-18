@@ -16,6 +16,9 @@
  *         --diag            boot with the diagnostic-mode switch set
  *         --trace N         disassemble the first N instructions to stderr
  *         --log-io          log unhandled I/O accesses to stderr
+ *         --wdt-ticks N     fire the watchdog NMI after N ticks of 6.564 ms
+ *                           with no kick (default 128 = 840 ms; 0 = never)
+ *         --log-wdt         report every watchdog NMI on stderr
  *     -d, --disk FILE       insert a disk image (.edsk/.dsk or 409600-byte .img).
  *                           Give -d up to 8 times for a multi-disk set: the
  *                           first is inserted, F9 ejects, the next F9 inserts
@@ -148,7 +151,7 @@ static void handle_key(SDL_Scancode sc, int down)
  *   quit                          stop (flushes the disk and SVRAM)
  * Lines starting with # are comments. Times are from power-on.
  */
-enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT, EV_SEND, EV_SENDFILE, EV_PRINTER };
+enum { EV_DOWN, EV_UP, EV_SHOT, EV_EJECT, EV_INSERT, EV_QUIT, EV_SEND, EV_SENDFILE, EV_PRINTER, EV_HANG };
 typedef struct { long frame; int kind; SDL_Scancode sc; char arg[256]; } script_ev_t;
 
 static script_ev_t *script;
@@ -251,6 +254,7 @@ static int load_script(const char *path)
         else if (!strcmp(cmd, "printer") && (!strcmp(arg, "on") || !strcmp(arg, "off")))
             script_add(fr, EV_PRINTER, SDL_SCANCODE_UNKNOWN, arg);
         else if (!strcmp(cmd, "quit"))     script_add(fr, EV_QUIT, SDL_SCANCODE_UNKNOWN, NULL);
+        else if (!strcmp(cmd, "hang"))     script_add(fr, EV_HANG, SDL_SCANCODE_UNKNOWN, NULL);
         else {
             fprintf(stderr, "script %s:%d: unknown command '%s'\n", path, lineno, cmd);
             fclose(f); return -1;
@@ -304,6 +308,10 @@ static int script_step(long frame, int wp, uint32_t *pixels)
         }
         case EV_PRINTER: printer_set_online(!strcmp(e->arg, "on")); break;
         case EV_QUIT:   return 1;
+        case EV_HANG:
+            cat_hang();
+            printf("script: %6.2fs CPU hung (IRQs masked, stopped)\n", frame / (double)CAT_FPS);
+            break;
         case EV_SEND: {
             uint8_t buf[256];
             size_t n = 0;
@@ -376,6 +384,7 @@ static void usage(void)
         "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
         "              [--serial-wait S] [--no-xonxoff] [--printer file] [--printer-cps N]\n"
         "              [--log-printer] [--log-video] [--script file] [--trace N] [--log-io]\n"
+        "              [--wdt-ticks N] [--log-wdt]\n"
         "              [--headless N] [--screenshot file.ppm]\n");
 }
 
@@ -386,6 +395,13 @@ static void printer_report(void)
     if (prn.lost) fprintf(stderr, ", %llu lost (strobed while busy)", (unsigned long long)prn.lost);
     fprintf(stderr, "\n");
     printer_close();
+}
+
+static void wdt_report(void)
+{
+    if (cat.wdt_fired)
+        fprintf(stderr, "watchdog: fired %u time%s (NMI)\n", cat.wdt_fired,
+                cat.wdt_fired == 1 ? "" : "s");
 }
 
 /* --------------------------------------------------------------- main --- */
@@ -415,6 +431,12 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--diag")) diag = 1;
         else if (!strcmp(a, "--trace") && more) cat.trace = atoi(argv[++i]);
         else if (!strcmp(a, "--log-io")) cat.log_io = 1;
+        else if (!strcmp(a, "--wdt-ticks") && more) {
+            int n = atoi(argv[++i]);
+            if (n < 0 || n > 255) { fprintf(stderr, "--wdt-ticks: 0 (off) to 255\n"); return 1; }
+            cat.wdt_limit = (uint16_t)n;
+        }
+        else if (!strcmp(a, "--log-wdt")) cat.log_wdt = 1;
         else if ((!strcmp(a, "-d") || !strcmp(a, "--disk") || !strcmp(a, "--new-disk")) && more) {
             if (n_disks == MAX_DISKS) { fprintf(stderr, "at most %d disks\n", MAX_DISKS); return 1; }
             disks[n_disks++] = argv[++i];
@@ -478,6 +500,7 @@ int main(int argc, char **argv)
         cat_save_svram(nvram);
         serial_close();
         printer_report();
+        wdt_report();
         return 0;
     }
 
@@ -570,6 +593,7 @@ int main(int argc, char **argv)
         cat_save_svram(nvram);
         serial_close();
         printer_report();
+        wdt_report();
         if (dev) SDL_CloseAudioDevice(dev);
         SDL_DestroyTexture(tex);
         SDL_DestroyRenderer(ren);

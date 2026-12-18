@@ -69,6 +69,16 @@ tests/build/fdrom/cat.bin: tests/fdtest.s
 tests/build/fdtest: tests/fdtest.c src/cat.o src/duart.o src/floppy.o src/serial.o src/printer.o src/video.o $(MUSASHI_OBJ)
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
 
+tests/build/wdrom/cat.bin: tests/wdtest.s
+	mkdir -p tests/build/wdrom
+	$(M68K_AS) -m68000 -o tests/build/wdrom/wdtest.o $<
+	$(M68K_LD) -Ttext=0 -o tests/build/wdrom/wdtest.elf tests/build/wdrom/wdtest.o
+	$(M68K_OBJCOPY) -O binary --pad-to 0x40000 tests/build/wdrom/wdtest.elf $@
+
+tests/build/wdtest: tests/wdtest.c src/cat.o src/duart.o src/floppy.o src/serial.o src/printer.o src/video.o $(MUSASHI_OBJ)
+	mkdir -p tests/build
+	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
+
 tests/build/videotest: tests/videotest.c src/cat.o src/duart.o src/floppy.o src/serial.o src/printer.o src/video.o $(MUSASHI_OBJ)
 	mkdir -p tests/build
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
@@ -77,16 +87,17 @@ tests/build/prtest: tests/prtest.c src/cat.o src/duart.o src/floppy.o src/serial
 	mkdir -p tests/build
 	$(CC) $(CFLAGS) $(WARN) $(CPPFLAGS) -o $@ $^ -lm
 
-test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest tests/build/serialtest tests/build/prtest tests/build/videotest
+test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin tests/build/fdtest tests/build/serialtest tests/build/prtest tests/build/videotest tests/build/wdrom/cat.bin tests/build/wdtest
 	./tests/build/selftest
 	./tests/build/serialtest
 	./tests/build/prtest tests/build/prtest.prn
 	./tests/build/videotest
+	./tests/build/wdtest tests/build/wdrom
 	cp tests/disks/catterm.edsk tests/build/catterm.edsk
 	./tests/build/fdtest tests/build/catterm.edsk tests/build/fdrom
-	./catemu -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
+	./catemu --log-wdt -r tests/build -n tests/build/test.nv --headless 100 --screenshot tests/build/test.ppm
 	rm -f tests/build/script.ppm
-	./catemu -r tests/build -n tests/build/test.nv -d tests/build/catterm.edsk --headless 200 \
+	./catemu --log-wdt -r tests/build -n tests/build/test.nv -d tests/build/catterm.edsk --headless 200 \
 		--script tests/script-smoke.script
 	test -s tests/build/script.ppm && echo "script smoke test OK"
 
@@ -95,20 +106,21 @@ test: catemu tests/build/cat.bin tests/build/selftest tests/build/fdrom/cat.bin 
 romtest: catemu
 	mkdir -p tests/build
 	rm -f tests/build/diag.edsk tests/build/diag.nv
-	./catemu --diag -n tests/build/diag.nv --new-disk tests/build/diag.edsk --log-fdc \
+	./catemu --log-wdt --diag -n tests/build/diag.nv --new-disk tests/build/diag.edsk --log-fdc \
 		--script scripts/diag-fdd-check.script --headless 14400 2> tests/build/diag-fdc.log
 	@echo "Diagnostics: check tests/build/diag-*.ppm (Pass: counts, no Error: lines)"
 	sh tests/editor-save-load.sh 240 174
 	sh tests/serial-romtest.sh
 	rm -f tests/build/print.nv tests/build/print-cat180.prn tests/build/print-common.prn
-	./catemu -n tests/build/print.nv --printer tests/build/print-cat180.prn --printer-cps 100 \
+	./catemu --log-wdt -n tests/build/print.nv --printer tests/build/print-cat180.prn --printer-cps 100 \
 		--script scripts/print-test.script --headless 2400
 	grep -q "hello printer world" tests/build/print-cat180.prn
 	rm -f tests/build/print.nv
-	./catemu -n tests/build/print.nv --printer tests/build/print-common.prn \
+	./catemu --log-wdt -n tests/build/print.nv --printer tests/build/print-common.prn \
 		--script scripts/print-common.script --headless 2400
 	grep -q "hello printer world" tests/build/print-common.prn
 	@echo "printer test OK (output in tests/build/print-*.prn)"
+	sh tests/watchdog-romtest.sh 240 174
 
 clean:
 	rm -f catemu $(OBJ) $(MUSASHI_OBJ) $(MUSASHI)/m68kmake $(MUSASHI)/m68kops.c $(MUSASHI)/m68kops.h

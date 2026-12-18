@@ -3,7 +3,7 @@
  *
  * What the Cat uses it for (per MAME's cat.cpp):
  *   - IRQ: the DUART is the only thing wired to the 68000 IRQ (level 1, autovector)
- *   - IP2: toggled every 6.5536 ms by gate array 2 ("KTOBF"); the IP2 change
+ *   - IP2: toggled every 6.564 ms by gate array 2 ("KTOBF"); the IP2 change
  *          interrupt is what makes the firmware scan the keyboard
  *   - IP1: Centronics /ACK flip-flop, IP4: Centronics BUSY (inverted)
  *   - OP3: the beeper, normally driven by the counter/timer square wave
