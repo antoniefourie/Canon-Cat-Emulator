@@ -1,6 +1,6 @@
 # memory.md: catemu (Canon Cat emulator)
 
-Project memory for picking this work up in a new session or tool. Last updated 2026-12-18 (watchdog/NMI, empty SV ROM sockets, --ram).
+Project memory for picking this work up in a new session or tool. Last updated 2026-12-22 (pointer to the CanonCat_MiSTer repo).
 
 ## Goal
 
@@ -81,6 +81,10 @@ uses `-fno-common` (in CPPFLAGS) to stop a macOS arm64 ld warning about `__DATA,
 
 - Repo: https://github.com/antoniefourie/Canon-Cat-Emulator. Local copy:
   `~/Documents/Claude Space/Canon-Cat-Emulator`.
+- **The MiSTer core is its own repo:** https://github.com/antoniefourie/CanonCat_MiSTer, local copy
+  `~/Documents/Claude Space/CanonCat_MiSTer`. catemu is its reference model and `docs/*-spec.md`
+  here are its specs; the core's README has its plan and status (step 1, GA1 video, done
+  2026-12-22; step 2, CPU and memory, next on branch `step2-cpu`).
 - Work happens on a branch and goes to `main` by PR (#1 merged 2026-12-02, #2 later). Current
   branch: `dev_updates` (from `main` at deafe49, 2026-12-18).
 - Claude can edit, build and commit in the connected folder, but the Cowork shell can't push to
@@ -318,7 +322,7 @@ or an fx68k trace comparison shows a divergence nothing else explains.
 
 1. (Optional) why a real Cat drops serial characters without a delay and catemu doesn't.
 2. Modem/DTMF.
-3. Later: a MiSTer core (fx68k CPU, same memory map).
+3. The MiSTer core is under way in its own repo, antoniefourie/CanonCat_MiSTer (see Workflow).
 
 Done 2026-12-18 on branch `dev_updates`: watchdog/NMI; empty SV ROM sockets read 00; `--ram`.
 
