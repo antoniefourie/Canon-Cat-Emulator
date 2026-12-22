@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "cat.h"
+#include "m68k.h"
 
 static uint32_t px[CAT_SCREEN_W * CAT_SCREEN_H];
 
@@ -57,6 +58,40 @@ int main(void)
     }
     if (edges < 990 || edges > 1020) { printf("FAIL beeper: %d Hz\n", edges); fails++; }
     else printf("ok   beeper %d Hz\n", edges);
+
+    /* spelling-ROM sockets (no svrom file in tests/build): svrom1 and svrom2
+       are empty and must read 00, so self-diagnosis sums them to 00000000 */
+    {
+        unsigned w0 = m68k_read_memory_16(0x200000), w1 = m68k_read_memory_16(0x23fffe);
+        unsigned w2 = m68k_read_memory_16(0x240000), w3 = m68k_read_memory_16(0x27fffe);
+        unsigned wm = m68k_read_memory_16(0x2c0000);     /* mirror of 240000 */
+        if (w0 || w1) { printf("FAIL svrom0/1 lanes read %04X %04X, want 0000\n", w0, w1); fails++; }
+        else if ((w2 & 0xff) || (w3 & 0xff)) { printf("FAIL empty svrom2 reads %04X %04X\n", w2, w3); fails++; }
+        else if ((w2 >> 8) != 0x2e || wm != w2) { printf("FAIL no-socket lane %04X / mirror %04X\n", w2, wm); fails++; }
+        else printf("ok   empty spelling-ROM sockets read 00\n");
+    }
+
+    /* --ram: rows of 128 KB from 400000; rows not fitted read open bus */
+    {
+        static const unsigned kb[] = { 256, 384, 512 };
+        int k;
+        for (k = 0; k < 3; k++) {
+            uint32_t top = 0x400000 + kb[k] * 1024, a;
+            int bad = 0;
+            cat.ram_size = kb[k] * 1024;
+            m68k_write_memory_16(top - 2, 0x1234);         /* last fitted word */
+            if (m68k_read_memory_16(top - 2) != 0x1234) bad = 1;
+            if (m68k_read_memory_16(top - 2 + 0x180000) != 0x1234) bad = 2;   /* mirror */
+            for (a = top; a < 0x480000; a += 0x20000) {
+                m68k_write_memory_16(a, 0x5555);
+                m68k_write_memory_8(a + 1, 0x66);
+                if (m68k_read_memory_16(a) != 0x2e80) bad = 3;
+            }
+            if (bad) { printf("FAIL --ram %u: check %d\n", kb[k], bad); fails++; }
+            else printf("ok   --ram %u: %u rows fitted, the rest read open bus\n", kb[k], kb[k] / 128);
+        }
+        cat.ram_size = CAT_DRAM_SIZE;
+    }
 
     if (!fails) puts("ok   keyboard matrix\nall tests passed");
     return fails ? 1 : 0;

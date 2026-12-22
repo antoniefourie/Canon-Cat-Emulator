@@ -28,7 +28,8 @@
 #define CAT_ROM_SIZE    0x40000   /* 256 KB system ROM (4x 27C512) */
 #define CAT_SVRAM_SIZE  0x4000    /* 16 KB battery-backed SRAM */
 #define CAT_SVROM_SIZE  0x80000   /* spelling ROM window */
-#define CAT_DRAM_SIZE   0x80000   /* 512 KB (256 KB stock, 512 KB max) */
+#define CAT_DRAM_SIZE   0x80000   /* 512 KB: 4 rows of 128 KB (256 KB stock, 512 KB max) */
+#define CAT_DRAM_ROW    0x20000
 
 typedef struct {
     uint8_t rom[CAT_ROM_SIZE];
@@ -37,6 +38,7 @@ typedef struct {
     uint8_t dram[CAT_DRAM_SIZE];
 
     duart_t duart;
+    uint32_t ram_size;          /* fitted DRAM: 256, 384 or 512 KB (--ram) */
 
     /* gate array state */
     uint16_t counter_6ms;

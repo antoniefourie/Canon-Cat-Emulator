@@ -44,6 +44,7 @@ the raw 672 × 344 dots.
 ./catemu --wide          # square dots: a wide 1.95:1 picture
 ./catemu -s 1            # half-size window
 ./catemu --diag          # boot with the diagnostic switch set
+./catemu --ram 256       # 256 KB like a Cat as sold (384 with the option; 512 default)
 ./catemu -d work.edsk    # with a disk in the drive
 ```
 
@@ -383,6 +384,8 @@ The machine tests check:
 - serial output
 - the keyboard matrix
 - the interrupt rate (~152/s)
+- the empty spelling-ROM sockets (read 00) and `--ram` (rows that aren't
+  fitted read open bus)
 - the beeper frequency (~1 kHz)
 - a scripted run (`--script`)
 
@@ -419,7 +422,7 @@ The watchdog tests check:
   formats the disk and saves). Then start another fresh Cat with that
   disk: the document loads at power-on, a second sentence is added and
   DISK saves over the document. The test passes when both sentences are
-  on the disk, in a row.
+  on the disk, in a row. It runs again on v2.40 with `--ram 256`, a stock Cat.
 - **Printer, checked automatically (v2.40):** a highlighted line printed with
   the default Cat180 type (the printer goes offline for 1.5 s halfway), then
   again with Common Printer chosen in SETUP. Both captures must hold the text.
@@ -477,9 +480,11 @@ Done:
   Manual's timing chart; catemu runs at the Cat's real 60 Hz
 - watchdog/NMI: a crash fires the NMI after 840 ms and the ROM recovers the
   editor with the document intact (v2.40 and v1.74)
-
-Known issue: self-diagnosis flags SV ROM1 and SV ROM2 checksums because the
-empty spelling-ROM sockets mirror ROM0 instead of reading as empty.
+- self-diagnosis passes every ROM checksum: the empty spelling-ROM sockets
+  (SV ROM1, SV ROM2) read 00
+- `--ram 256|384|512`: the RAM a Cat was sold with (256 KB), with the 128 KB
+  option, or the 512 KB maximum (the default); self-diagnosis shows the rows
+  that are missing
 
 CPU timing: catemu uses zero memory wait states with Musashi's per-instruction
 timing, on purpose. The ROM's cycle-counted floppy loops show the real Cat has
@@ -489,6 +494,4 @@ the decision in [`memory.md`](memory.md) and
 
 Next, in order of usefulness:
 
-1. **Quick fixes:** the empty spelling-ROM sockets should read as empty;
-   a `--ram 256|384|512` option to match real machines.
-2. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).
+1. **Modem and DTMF** (AMI S35213 at 820000; S2579 tones on DUART OP4-7).

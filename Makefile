@@ -110,6 +110,8 @@ romtest: catemu
 		--script scripts/diag-fdd-check.script --headless 14400 2> tests/build/diag-fdc.log
 	@echo "Diagnostics: check tests/build/diag-*.ppm (Pass: counts, no Error: lines)"
 	sh tests/editor-save-load.sh 240 174
+	@echo "editor test again on a stock 256 KB Cat (--ram 256):"
+	CATEMU_ARGS="--ram 256" sh tests/editor-save-load.sh 240
 	sh tests/serial-romtest.sh
 	rm -f tests/build/print.nv tests/build/print-cat180.prn tests/build/print-common.prn
 	./catemu --log-wdt -n tests/build/print.nv --printer tests/build/print-cat180.prn --printer-cps 100 \

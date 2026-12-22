@@ -6,8 +6,12 @@
  *
  *   000000-03FFFF  system ROM (mirrored, A19/A20 ignored)
  *   040000-043FFF  SVRAM, 16 KB battery-backed (mirrored)
- *   200000-27FFFF  SVROM spelling dictionary (odd bytes = svrom0)
- *   400000-47FFFF  DRAM; the 672x344 framebuffer starts at 400000
+ *   200000-27FFFF  SVROM spelling dictionary: svrom0 = odd bytes of
+ *                  200000-23FFFF; the empty svrom1 (even) and svrom2
+ *                  (odd bytes of 240000-27FFFF) sockets read 00
+ *   400000-47FFFF  DRAM, rows of 128 KB (--ram 256|384|512); the 672x344
+ *                  framebuffer starts at 400000. Rows that aren't fitted read
+ *                  open bus and ignore writes
  *   600000-67FFFF  gate array 1 video timing regs (write-only, address-encoded;
  *                  see video.h and docs/video-spec.md)
  *   800000-80001F  gate array 3: floppy, keyboard, printer, battery
@@ -136,13 +140,14 @@ int cat_load_roms(const char *dir)
     }
 
     /* Spelling ROM (optional): svrom0 sits on the odd bytes of 200000-23FFFF.
-       Empty sockets read as open bus. */
+       The empty svrom1 (even bytes there) and svrom2 (odd bytes of
+       240000-27FFFF) sockets read 00: self-diagnosis expects a checksum of
+       00000000 for them (its "True" column), as MAME's ERASE00 region gives.
+       The even bytes of 240000-27FFFF have no socket at all and read 0x2E. */
     {
         long i;
-        for (i = 0; i < CAT_SVROM_SIZE; i += 2) {
-            cat.svrom[i] = 0x2e;
-            cat.svrom[i + 1] = 0x80;
-        }
+        memset(cat.svrom, 0, sizeof cat.svrom);
+        for (i = 0x40000; i < CAT_SVROM_SIZE; i += 2) cat.svrom[i] = 0x2e;
         if (load_file(dir, SVROM_NAME, tmp, 0x20000) == 0x20000) {
             interleave(cat.svrom, tmp, 0x20000, 1);
             printf("ROM: loaded spelling ROM\n");
@@ -321,6 +326,10 @@ static void io_write16(uint32_t a, uint16_t v)
     }
 }
 
+/* DRAM rows are fitted from 400000 up: anything at or above ram_size is an
+   empty row */
+static int dram_fitted(uint32_t a) { return (a & 0x7ffff) < cat.ram_size; }
+
 static uint16_t rd16(uint32_t a)
 {
     a &= 0xfffffe;
@@ -330,7 +339,9 @@ static uint16_t rd16(uint32_t a)
         if (!(a & 0x30000)) return (uint16_t)(cat.svram[a & 0x3fff] << 8 | cat.svram[(a & 0x3fff) + 1]);
         return OPEN_BUS;
     case 1: return (uint16_t)(cat.svrom[a & 0x7ffff] << 8 | cat.svrom[(a & 0x7ffff) + 1]);
-    case 2: return (uint16_t)(cat.dram[a & 0x7ffff] << 8 | cat.dram[(a & 0x7ffff) + 1]);
+    case 2:
+        if (!dram_fitted(a)) return OPEN_BUS;
+        return (uint16_t)(cat.dram[a & 0x7ffff] << 8 | cat.dram[(a & 0x7ffff) + 1]);
     case 4: return io_read16(a);
     default: return OPEN_BUS;
     }
@@ -347,6 +358,7 @@ static void wr16(uint32_t a, uint16_t v)
         }
         break;
     case 2:
+        if (!dram_fitted(a)) break;
         cat.dram[a & 0x7ffff] = (uint8_t)(v >> 8);
         cat.dram[(a & 0x7ffff) + 1] = (uint8_t)v;
         break;
@@ -378,7 +390,7 @@ static void wr8(uint32_t a, uint8_t v)
         if ((a & 0x70000) == 0x40000) cat.svram[a & 0x3fff] = v;
         return;
     case 2:
-        cat.dram[a & 0x7ffff] = v;
+        if (dram_fitted(a)) cat.dram[a & 0x7ffff] = v;
         return;
     case 3:         /* GA1: the ROM programs it with byte writes; data bus ignored */
         ga1_write(a & ~1u, cat_now());
@@ -439,6 +451,7 @@ void cat_init(void)
     floppy_set_clock(cat_now);   /* disk insertion restarts the drive's spin-up */
     prn.notify = printer_sync;   /* BUSY -> DUART IP4, /ACK flip-flop -> IP1 */
     cat.wdt_limit = CAT_WDT_TICKS;
+    cat.ram_size = CAT_DRAM_SIZE;
 }
 
 void cat_reset(void)

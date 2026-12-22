@@ -1,6 +1,6 @@
 # memory.md: catemu (Canon Cat emulator)
 
-Project memory for picking this work up in a new session or tool. Last updated 2026-12-18 (watchdog/NMI).
+Project memory for picking this work up in a new session or tool. Last updated 2026-12-22 (pointer to the CanonCat_MiSTer repo).
 
 ## Goal
 
@@ -81,6 +81,10 @@ uses `-fno-common` (in CPPFLAGS) to stop a macOS arm64 ld warning about `__DATA,
 
 - Repo: https://github.com/antoniefourie/Canon-Cat-Emulator. Local copy:
   `~/Documents/Claude Space/Canon-Cat-Emulator`.
+- **The MiSTer core is its own repo:** https://github.com/antoniefourie/CanonCat_MiSTer, local copy
+  `~/Documents/Claude Space/CanonCat_MiSTer`. catemu is its reference model and `docs/*-spec.md`
+  here are its specs; the core's README has its plan and status (step 1, GA1 video, done
+  2026-12-22; step 2, CPU and memory, next on branch `step2-cpu`).
 - Work happens on a branch and goes to `main` by PR (#1 merged 2026-12-02, #2 later). Current
   branch: `dev_updates` (from `main` at deafe49, 2026-12-18).
 - Claude can edit, build and commit in the connected folder, but the Cowork shell can't push to
@@ -89,7 +93,7 @@ uses `-fno-common` (in CPPFLAGS) to stop a macOS arm64 ld warning about `__DATA,
 ## CLI
 
 `-r romdir` (default `roms`), `--romset 240|240r|174`, `-n nvram`, `-s scale`, `--wide` (square dots, 1.95:1; default is the CRT's 170 × 115 mm = 1.48:1 shape,
-WM 4-14/4-16; `--crt` = the default), `--diag`, `--trace N`,
+WM 4-14/4-16; `--crt` = the default), `--diag`, `--ram 256|384|512`, `--trace N`,
 `--log-io`, `-d disk`, `--new-disk file`, `--wp`, `--log-fdc`, `--fdc-settle`, `--script file`,
 `--serial pty|tcp:PORT|stdin`, `--serial-delay MS`, `--serial-wait S`, `--no-xonxoff`,
 `--printer file`, `--printer-cps N`, `--log-printer`, `--wdt-ticks N` (0 = off), `--log-wdt`, `--log-video`, `--headless N` (60ths of a
@@ -118,8 +122,8 @@ optional.
   |---|---|
   | 000000-03FFFF | ROM (A19/A20 ignored) |
   | 040000-043FFF | SVRAM 16 KB |
-  | 200000 | SVROM (odd bytes) |
-  | 400000 | DRAM 512 KB; framebuffer at the start, 84 bytes/line |
+  | 200000 | SVROM: svrom0 odd bytes 200000-23FFFF; empty svrom1 (even) / svrom2 (odd, 240000) read 00 |
+  | 400000 | DRAM 4 rows of 128 KB, `--ram 256/384/512` (default 512; unfitted rows read open bus); framebuffer at the start, 84 bytes/line |
   | 600000 | GA1 video timing (write-only; register in A18-A15, value in A8-A1; docs/video-spec.md) |
   | 800000 | GA3 |
   | 810000 | DUART (odd bytes, reg n at +2n+1) |
@@ -220,8 +224,9 @@ optional.
   21 ms, erase 1 ms after WGATE off.
 - The ROM's diagnostics (`--diag`) include Format Disk and FDD Check with error codes 1-9.
 - Side notes: SV-RAM is 8 KB (diag already shows 00002000 with catemu). DRAM is 256 KB + 128 KB
-  optional; catemu has 512 KB. Self-diagnosis flags the SV ROM1/ROM2 checksums because the empty
-  sockets mirror ROM0 (should read empty). Not changed yet.
+  optional: `--ram 256|384|512` (default 512). The empty SV ROM1/ROM2 sockets read 00 (the ROM's
+  "True" checksum for them is 00000000, as in MAME), so self-diagnosis passes every checksum.
+  Before 2026-12-18 they read the open-bus 2E80 and failed (not "mirroring ROM0", as noted before).
 
 ### From the ROM's own floppy driver (disassembly, v2.40)
 
@@ -315,12 +320,11 @@ or an fx68k trace comparison shows a divergence nothing else explains.
 
 ## Next steps
 
-1. Quick fixes: empty SV ROM1/ROM2 sockets should read empty; `--ram 256|384|512`.
-2. (Optional) why a real Cat drops serial characters without a delay and catemu doesn't.
-3. Modem/DTMF.
-4. Later: a MiSTer core (fx68k CPU, same memory map).
+1. (Optional) why a real Cat drops serial characters without a delay and catemu doesn't.
+2. Modem/DTMF.
+3. The MiSTer core is under way in its own repo, antoniefourie/CanonCat_MiSTer (see Workflow).
 
-Watchdog/NMI done 2026-12-18 on branch `dev_updates`.
+Done 2026-12-18 on branch `dev_updates`: watchdog/NMI; empty SV ROM sockets read 00; `--ram`.
 
 ## References
 

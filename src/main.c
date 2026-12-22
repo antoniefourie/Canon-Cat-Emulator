@@ -13,6 +13,8 @@
  *                           CRT picture shape, 170 x 115 mm (1.48:1)
  *         --crt             the CRT picture shape (the default; kept so older
  *                           commands still work)
+ *         --ram KB          fitted DRAM: 256 (as sold), 384 (with the 128 KB
+ *                           option) or 512 (the maximum; default)
  *         --diag            boot with the diagnostic-mode switch set
  *         --trace N         disassemble the first N instructions to stderr
  *         --log-io          log unhandled I/O accesses to stderr
@@ -380,6 +382,7 @@ static void usage(void)
 {
     fprintf(stderr,
         "usage: catemu [-r romdir] [--romset 240|240r|174] [-n nvram] [-s scale] [--wide] [--diag]\n"
+        "              [--ram 256|384|512]\n"
         "              [-d disk.edsk] [--new-disk disk.edsk] [--wp] [--log-fdc]\n"
         "              [--fdc-settle] [--serial pty|tcp:PORT|stdin] [--serial-delay MS]\n"
         "              [--serial-wait S] [--no-xonxoff] [--printer file] [--printer-cps N]\n"
@@ -429,6 +432,14 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--wide")) wide = 1;
         else if (!strcmp(a, "--crt")) wide = 0;
         else if (!strcmp(a, "--diag")) diag = 1;
+        else if (!strcmp(a, "--ram") && more) {
+            int kb = atoi(argv[++i]);
+            if (kb != 256 && kb != 384 && kb != 512) {
+                fprintf(stderr, "--ram: 256, 384 or 512 (KB)\n");
+                return 1;
+            }
+            cat.ram_size = (uint32_t)kb * 1024;
+        }
         else if (!strcmp(a, "--trace") && more) cat.trace = atoi(argv[++i]);
         else if (!strcmp(a, "--log-io")) cat.log_io = 1;
         else if (!strcmp(a, "--wdt-ticks") && more) {
